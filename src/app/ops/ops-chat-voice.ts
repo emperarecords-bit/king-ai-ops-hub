@@ -11,6 +11,23 @@
  * receives the text the owner sends.
  */
 
+/**
+ * How long Talk waits, with no speech at all, before treating the turn as finished (owner report
+ * 2026-12-01: "if there's any pause in the conversation, it immediately cuts it off").
+ *
+ * WHY THIS NUMBER EXISTS AT ALL. Talk used to run the browser's recognizer with
+ * `continuous: false`, which makes the BROWSER decide when you have stopped talking. Its
+ * endpointing fires after roughly a second of quiet and is not configurable, so drawing a breath
+ * mid-sentence ended the turn and sent half a thought. Talk now runs `continuous: true` and this
+ * timer decides instead — the same send-on-pause behaviour, but on a pause length a person
+ * actually leaves when they are thinking.
+ *
+ * 3 s is a deliberate middle: long enough to think, short enough that a finished sentence does not
+ * feel like it hung. Raise it if Talk still clips you (it is one number, nothing else changes); the
+ * cost of raising it is only that the reply starts a little later.
+ */
+export const TALK_SILENCE_MS = 3000;
+
 /** Append dictated text to whatever is already in the message box, with one space between. */
 export function appendDictation(current: string, spoken: string): string {
   const s = spoken.trim();
