@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { consumeOpsChatStream } from './ops-chat-stream';
 import { primeSpeech, speak, stopSpeaking, useSpeechInput } from '@/lib/use-speech';
 import { useWakeLock } from '@/lib/use-wake-lock';
-import { appendDictation, keepListeningAfterReply, spokenReply } from './ops-chat-voice';
+import { appendDictation, keepListeningAfterReply, spokenReply, TALK_SILENCE_MS } from './ops-chat-voice';
 import {
   OPS_CHAT_CLIENT_TIMEOUT_MS,
   OPS_CHAT_EARLIER_TURN_PENDING_MESSAGE,
@@ -920,6 +920,13 @@ export function OpsChatClient({
   const [toolActivity, setToolActivity] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  /** The transcript scroller, so "am I at the bottom?" is measured rather than assumed. */
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  /** true = follow new text to the bottom. Cleared the moment the owner scrolls up to read. */
+  const followRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  /** Set while the owner stops an answer on purpose, so the abort is not reported as a failure. */
+  const stoppedByOwnerRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
 
@@ -946,7 +953,9 @@ export function OpsChatClient({
     else talkStartRef.current?.();
   }, []);
   const dictation = useSpeechInput(onDictated, { continuous: true });
-  const talk = useSpeechInput(onDictated, { continuous: false, onAutoEnd: onTalkPause });
+  // TALK_SILENCE_MS, not the browser's endpointing: see the constant for why (a breath mid-sentence
+  // used to end the turn and send half a thought).
+  const talk = useSpeechInput(onDictated, { onAutoEnd: onTalkPause, silenceMs: TALK_SILENCE_MS });
   useEffect(() => {
     talkStartRef.current = talk.start;
   }, [talk.start]);
@@ -992,8 +1001,37 @@ export function OpsChatClient({
         return;
       }
     }
-    bottomRef.current?.scrollIntoView({ block: 'end' });
+    // Owner report 2026-12-01: "it just takes over and there's nothing I can do about it. I can't
+    // scroll up and continue to read while it finished answering."
+    //
+    // This effect re-runs on every streamed chunk, and it used to scroll to the bottom every time —
+    // so scrolling up during an answer was undone within milliseconds and reading back was
+    // impossible until the reply finished. Now the transcript only FOLLOWS the stream while you are
+    // already at the bottom. Scroll away and it leaves you alone; the "Jump to latest" button comes
+    // back when you want it. `followRef` is a ref, not state, so arriving text never re-runs this
+    // for a reason other than new content.
+    if (followRef.current) bottomRef.current?.scrollIntoView({ block: 'end' });
   }, [messages, streaming, toolActivity]);
+
+  /**
+   * Are we pinned to the bottom? Recomputed from the scroll container on every scroll, so it tracks
+   * the owner's thumb rather than guessing from what arrived. The 80 px slack means "close enough to
+   * the bottom" still counts as following — a few pixels of inertia should not silently detach it.
+   */
+  const onTranscriptScroll = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    followRef.current = atBottom;
+    setShowJump(!atBottom);
+  }, []);
+
+  /** Re-attach to the bottom on purpose (the Jump button, and every message the owner sends). */
+  const jumpToLatest = useCallback(() => {
+    followRef.current = true;
+    setShowJump(false);
+    bottomRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+  }, []);
 
   // Auto-grow the composer so a long message is fully visible at a glance,
   // up to a cap (then it scrolls). Shrinks back to one line after send.
@@ -1005,6 +1043,27 @@ export function OpsChatClient({
   }, [input]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  /**
+   * Stop an answer that is still arriving (owner report 2026-12-01: "once it starts answering, it
+   * just takes over and there's nothing I can do about it").
+   *
+   * HONEST LIMIT, and the UI says so: this stops the BROWSER reading the stream. The turn may still
+   * finish on the server and be saved, so the full answer can reappear on reload. It is not a
+   * cancel, and it is deliberately not described as one — nothing is written by a turn either way
+   * (the only write path is an explicit Confirm on a card), so the risk of stopping is just an
+   * answer you only half read.
+   *
+   * Whatever had already streamed in is KEPT on screen — the point is to stop the firehose and read
+   * what is there, not to throw it away.
+   */
+  function stopAnswer() {
+    if (!abortRef.current) return;
+    stoppedByOwnerRef.current = true;
+    // Hands-free would otherwise read the half-answer aloud and start listening again.
+    if (handsFreeRef.current) stopHandsFree();
+    abortRef.current.abort();
+  }
 
   function setCard(msgId: string, index: number, fields: Partial<TranscriptCard>) {
     setMessages((prev) =>
@@ -1147,6 +1206,11 @@ export function OpsChatClient({
 
   async function runTurn(t: { conversationId: string; turnId: string; content: string; fresh: boolean; attachmentIds?: string[] }) {
     setToolActivity(null);
+    stoppedByOwnerRef.current = false;
+    // Sending is an explicit "show me the answer", so re-attach to the bottom even if the owner had
+    // scrolled up to read. Only arriving text is prevented from stealing the view.
+    followRef.current = true;
+    setShowJump(false);
     const replyId = nextId();
     // The reply sits directly after its own owner turn (turn-aware), or at the end when that turn is
     // outside the loaded window.
@@ -1263,6 +1327,10 @@ export function OpsChatClient({
         if (timedOut) {
           setError(OPS_CHAT_TIMEOUT_MESSAGE);
           dropUnsavedReply();
+        } else if (stoppedByOwnerRef.current) {
+          // Deliberate stop: keep what arrived and label it, rather than dropping the text the
+          // owner stopped in order to read. Not an error, so no error banner.
+          patchReply((m) => ({ ...m, content: `${m.content}${m.content.trim() ? '\n\n' : ''}— stopped. The full answer may still finish saving; reload to see it.` }));
         }
         return;
       }
@@ -1330,7 +1398,7 @@ export function OpsChatClient({
           </button>
         </div>
       ) : null}
-      <div className="flex flex-1 flex-col gap-3 overflow-y-auto pr-1">
+      <div ref={scrollerRef} onScroll={onTranscriptScroll} className="flex flex-1 flex-col gap-3 overflow-y-auto pr-1">
         {messages.map((m) =>
           m.role === 'server' && m.completion ? (
             <CompletionRow key={m.id} e={m.completion} />
@@ -1738,6 +1806,20 @@ export function OpsChatClient({
         <div ref={bottomRef} />
       </div>
 
+      {/* Only while detached: the way back, so leaving the bottom is never a one-way trip. */}
+      {showJump ? (
+        <div className="pointer-events-none relative">
+          <button
+            type="button"
+            data-testid="jump-to-latest"
+            onClick={jumpToLatest}
+            className="pointer-events-auto absolute bottom-1 right-2 rounded-full border border-[var(--border)] bg-[var(--surface-raised,rgba(120,160,255,0.12))] px-3 py-1 text-xs shadow hover:opacity-80"
+          >
+            ↓ Jump to latest{streaming ? ' (still answering)' : ''}
+          </button>
+        </div>
+      ) : null}
+
       {pending ? (
         <div role="status" className="rounded-md border border-[var(--accent)] bg-[var(--surface-raised,rgba(120,160,255,0.06))] p-3">
           <p className="text-sm font-semibold">This conversation has an unfinished message.</p>
@@ -1882,10 +1964,22 @@ export function OpsChatClient({
                 {handsFree ? '■ Stop talking' : '🗣 Talk'}
               </button>
             ) : null}
+            {streaming ? (
+              <button
+                type="button"
+                data-testid="stop-answer"
+                aria-label="Stop this answer"
+                title="Stop the answer arriving so you can read what is already there. It may still finish saving on the server."
+                onClick={stopAnswer}
+                className="rounded border border-[var(--danger,#c37474)] px-2 py-1 text-sm text-[var(--danger,#c37474)] hover:opacity-80"
+              >
+                ■ Stop
+              </button>
+            ) : null}
             <span className="text-xs opacity-50">
               {handsFree
                 ? talk.listening
-                  ? 'Listening… pause to send'
+                  ? 'Listening… a 3-second pause sends it'
                   : streaming
                     ? 'Answering…'
                     : 'Speaking the reply…'
