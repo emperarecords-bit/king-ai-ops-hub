@@ -1,9 +1,16 @@
 import { requireUser } from '@/domain/auth/guard';
+import { findAdministeredOrgs } from '@/db/system';
 import { Card } from '@/components/ui';
 import { WorkspaceForm } from './workspace-form';
 
 export default async function NewWorkspacePage() {
-  await requireUser();
+  const user = await requireUser();
+  // Needed so the form can ASK which organization when there is more than one.
+  // Only id and name cross to the client.
+  const orgs = (await findAdministeredOrgs(user.id)).map((o) => ({
+    orgId: o.orgId,
+    name: o.name,
+  }));
 
   return (
     <main className="mx-auto max-w-xl p-8">
@@ -13,7 +20,7 @@ export default async function NewWorkspacePage() {
         with a hard stop, and full isolation — nothing here is ever visible to another workspace.
       </p>
       <Card>
-        <WorkspaceForm />
+        <WorkspaceForm orgs={orgs} />
       </Card>
     </main>
   );
