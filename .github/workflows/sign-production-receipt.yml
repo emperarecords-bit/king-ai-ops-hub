@@ -3,10 +3,21 @@
 # sign-staging-receipt.yml, differing ONLY in: the protected `production` Environment (required reviewer),
 # production defaults, and the artifact/file naming. It reuses the SAME reviewed signer CLI unchanged.
 #
-# This workflow ONLY signs + self-verifies a receipt from operator-supplied release facts and uploads the signed
-# receipt as an artifact. It performs NO Fly, snapshot, migration, or deployment action, and it never publishes to
-# the final HTTPS receipt endpoint. The private signing key is materialized from a GitHub Environment secret, used
-# only to sign, and is never printed, written to disk, or uploaded (a static test + a runtime scan enforce this).
+# This workflow signs + self-verifies a receipt from operator-supplied release facts and uploads the signed
+# receipt as an artifact. It performs NO Fly, snapshot, migration, or deployment action. The private signing key is
+# materialized from a GitHub Environment secret, used only to sign, and is never printed, written to disk, or
+# uploaded (a static test + a runtime scan enforce this).
+#
+# PUBLISHING depends on receipt_mode, and artifact-only is the DEFAULT:
+#   * artifact-only     — signs and stops; it never publishes to the final HTTPS receipt endpoint. Publishing is a
+#                         SECOND approved run of publish-production-receipt.yml, which keeps a second human
+#                         checkpoint between signing and publishing and verifies signer-run provenance ACROSS runs.
+#   * sign-and-publish  — ALSO writes the receipt create-only to the WORM origin in this same approved run, so one
+#                         approval covers the ceremony (added 2026-12-05 at the owner's request, mirroring the
+#                         staging mode). The publish step is a CONSUMER: GBACKUP_SIGNING_KEY_PEM_B64 is scoped to
+#                         the signing step's own env, so the key is not in scope where the S3 credential is. What
+#                         is given up is the second approval and the cross-run provenance check — not key
+#                         isolation. Prefer artifact-only for anything sensitive.
 #
 # Trigger: workflow_dispatch ONLY (never push / pull_request / schedule / repository_dispatch / pull_request_target).
 
@@ -97,12 +108,13 @@ on:
         default: '0'
         type: string
       receipt_mode:
-        description: 'artifact-only: this workflow never publishes to the HTTPS endpoint.'
+        description: 'artifact-only (DEFAULT): sign, upload the artifact, stop — publishing is then a SECOND approved run of publish-production-receipt.yml. sign-and-publish ALSO writes the receipt create-only to the WORM origin inside this same approved run, so ONE approval covers the whole ceremony. The two-gate default is deliberate: it keeps a second human checkpoint between signing and publishing, and lets publish-production-receipt.yml verify signer-run provenance ACROSS runs. Pick sign-and-publish for routine releases where that cross-run check adds nothing; keep artifact-only for anything sensitive.'
         required: true
         default: artifact-only
         type: choice
         options:
           - artifact-only
+          - sign-and-publish
 
 # Least privilege: read-only repository token. No packages, deployments, or id-token.
 permissions:
@@ -209,5 +221,74 @@ jobs:
             receipt-out/production-receipt.v2.json
             receipt-out/trust-bundle.public.json
             receipt-out/verification-metadata.json
+          if-no-files-found: error
+          retention-days: 7
+
+      # 6. OPTIONAL one-approval publish (receipt_mode == sign-and-publish). A parameter-for-parameter mirror of
+      #    the staging combined step, pointed at scripts/ci/publish-production-receipt.ts — a thin entry over the
+      #    SAME reviewed publisher, differing only by PRODUCTION_PINS. It is a CONSUMER and never holds the signing
+      #    key: GBACKUP_SIGNING_KEY_PEM_B64 is scoped to the signing STEP's env above, so it is not in scope here.
+      #    Skipped entirely in the default artifact-only mode, where publish-production-receipt.yml does this
+      #    instead, behind its own approval and with a cross-run provenance check.
+      - name: Publish receipt (create-only) + anonymous read-back verification
+        if: inputs.receipt_mode == 'sign-and-publish'
+        env:
+          # The receipt signed moments ago by this same job (never a downloaded artifact).
+          RECEIPT_FILE: ${{ github.workspace }}/receipt-out/production-receipt.v2.json
+          SOURCE_DIR: ${{ github.workspace }}/selected-source
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          TARGET_IMAGE_REF: ${{ inputs.target_image_ref }}
+          TARGET_IMAGE_DIGEST: ${{ inputs.target_image_digest }}
+          DEPLOYMENT_NONCE: ${{ inputs.deployment_nonce }}
+          DATABASE_SYSTEM_IDENTIFIER: ${{ inputs.database_system_identifier }}
+          SNAPSHOT_ID: ${{ inputs.snapshot_id }}
+          # The real controller-established timestamps and discovery facts, exactly as signed. The standalone
+          # publish workflow omits these and hardcodes the discovery method, which is survivable only because the
+          # verifier reads both from the receipt itself; passing the true values keeps this step's expectation
+          # identical to the signer's.
+          SNAPSHOT_REQUESTED_AT: ${{ inputs.snapshot_requested_at }}
+          SNAPSHOT_CREATED_AT: ${{ inputs.snapshot_created_at }}
+          PROVIDER_OBSERVED_AT: ${{ inputs.provider_observed_at }}
+          RECEIPT_CREATED_AT: ${{ inputs.receipt_created_at }}
+          EXPIRES_AT: ${{ inputs.expires_at }}
+          RETENTION_DAYS: ${{ inputs.retention_days }}
+          SNAPSHOT_DISCOVERY_METHOD: ${{ inputs.snapshot_discovery_method }}
+          CREATE_RESPONSE_SNAPSHOT_ID: ${{ inputs.create_response_snapshot_id }}
+          PRE_REQUEST_SET_DIGEST: ${{ inputs.pre_request_set_digest }}
+          POST_REQUEST_SET_DIGEST: ${{ inputs.post_request_set_digest }}
+          STORED_SIZE_BYTES: ${{ inputs.stored_size_bytes }}
+          KEY_ID: ${{ inputs.key_id }}
+          APPLIED_COUNT: ${{ inputs.applied_count }}
+          # Existing PUBLIC verification config (non-secret) — the gate's locator base + host allowlist + trust bundle.
+          GBACKUP_RECEIPT_BASE_URL: ${{ vars.GBACKUP_RECEIPT_BASE_URL }}
+          GBACKUP_RECEIPT_HOSTS: ${{ vars.GBACKUP_RECEIPT_HOSTS }}
+          GBACKUP_RECEIPT_TRUST_BUNDLE: ${{ vars.GBACKUP_RECEIPT_TRUST_BUNDLE }}
+          # DEDICATED least-privilege PRODUCTION receipt-publish credential — NEVER the app AWS_* / VER-002 storage
+          # credential, and NEVER the staging credential.
+          GBACKUP_RECEIPT_S3_ACCESS_KEY_ID: ${{ secrets.GBACKUP_RECEIPT_S3_ACCESS_KEY_ID }}
+          GBACKUP_RECEIPT_S3_SECRET_ACCESS_KEY: ${{ secrets.GBACKUP_RECEIPT_S3_SECRET_ACCESS_KEY }}
+          GBACKUP_RECEIPT_S3_ENDPOINT: ${{ secrets.GBACKUP_RECEIPT_S3_ENDPOINT }}
+          GBACKUP_RECEIPT_S3_REGION: ${{ secrets.GBACKUP_RECEIPT_S3_REGION }}
+          GBACKUP_RECEIPT_S3_BUCKET: ${{ secrets.GBACKUP_RECEIPT_S3_BUCKET }}
+          PUBLISH_EVIDENCE_FILE: ${{ github.workspace }}/publish-out/evidence.json
+        run: |
+          mkdir -p publish-out
+          npx tsx scripts/ci/publish-production-receipt.ts
+
+      # 7. Hygiene: the sanitized evidence must carry NO credential/secret material before it is uploaded.
+      - name: Assert no credential material in the evidence
+        if: inputs.receipt_mode == 'sign-and-publish'
+        run: |
+          if grep -rliE "SECRET|ACCESS_KEY|PRIVATE KEY|AWS_SECRET" publish-out 2>/dev/null | grep -qz .; then
+            echo "::error::credential material found in publication evidence"; exit 1
+          fi
+          echo "evidence is free of credential material"
+
+      - name: Upload sanitized publication evidence (public material only)
+        if: inputs.receipt_mode == 'sign-and-publish'
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: production-publish-evidence
+          path: publish-out/evidence.json
           if-no-files-found: error
           retention-days: 7

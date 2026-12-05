@@ -55,4 +55,49 @@ describe('sign-production-receipt workflow — least privilege + manual-only + p
     expect(wf).toMatch(/retention_days:[\s\S]{0,200}default:\s*'30'/);
     expect(wf).toMatch(/applied_count:[\s\S]{0,220}default:\s*'0'/);
   });
+
+  // The one-approval mode (added 2026-12-05). The point of these is that the SAFER mode stays the
+  // default and the publish steps cannot run unless it was explicitly chosen — a silent flip of
+  // either would quietly drop the second human checkpoint from every production release.
+  it('offers both receipt modes but DEFAULTS to the two-gate artifact-only path', () => {
+    const block = wf.match(/receipt_mode:[\s\S]*?type: choice[\s\S]*?options:\n((?:\s+- \S+\n)+)/);
+    expect(block).not.toBeNull();
+    const options = (block?.[1] ?? '').match(/- (\S+)/g)?.map((o) => o.replace('- ', ''));
+    expect(options).toEqual(['artifact-only', 'sign-and-publish']);
+    expect(wf).toMatch(/receipt_mode:[\s\S]{0,1400}default:\s*artifact-only/);
+  });
+
+  it('gates EVERY publishing step on sign-and-publish, so artifact-only never publishes', () => {
+    // Each publish-side step must carry the mode guard. Counting them together with the guards
+    // catches a step added later without one.
+    const guards = wf.split("if: inputs.receipt_mode == 'sign-and-publish'").length - 1;
+    expect(guards).toBe(3);
+    for (const step of [
+      'Publish receipt (create-only) + anonymous read-back verification',
+      'Assert no credential material in the evidence',
+      'Upload sanitized publication evidence (public material only)',
+    ]) {
+      expect(wf).toMatch(
+        new RegExp(`- name: ${step.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n\\s+if: inputs\\.receipt_mode == 'sign-and-publish'`),
+      );
+    }
+  });
+
+  it('publishes through the production-pinned CLI, never the staging one', () => {
+    expect(wf).toContain('npx tsx scripts/ci/publish-production-receipt.ts');
+    expect(wf).not.toMatch(/npx tsx scripts\/ci\/publish-receipt\.ts/);
+    expect(wf).toContain('receipt-out/production-receipt.v2.json');
+  });
+
+  it('keeps the signing key out of the publishing step (it holds the S3 credential)', () => {
+    // The key is referenced exactly once in the file (asserted above). Prove that single
+    // reference sits BEFORE the publish step, i.e. in the signing step's own env.
+    const keyAt = wf.indexOf('secrets.GBACKUP_RECEIPT_SIGNING_KEY_B64');
+    const publishAt = wf.indexOf('- name: Publish receipt (create-only)');
+    expect(keyAt).toBeGreaterThan(-1);
+    expect(publishAt).toBeGreaterThan(-1);
+    expect(keyAt).toBeLessThan(publishAt);
+    // And the publish step's env carries the S3 credential, confirming the two are separated.
+    expect(wf).toMatch(/- name: Publish receipt \(create-only\)[\s\S]*?GBACKUP_RECEIPT_S3_SECRET_ACCESS_KEY/);
+  });
 });
