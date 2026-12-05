@@ -36,10 +36,16 @@ export function accurateBidsCapabilityContext(env: Record<string, string | undef
     // action: against an older hub-quote it answers "unknown action", which surfaces as a blocked
     // card naming exactly that rather than a silent no-op. Live in AccurateBids prod since v7.
     `- Correct the customer's email/phone on an existing DRAFT quote (propose_accuratebids_contact_patch): ${on(env.ACCURATEBIDS_QUOTE_URL)}. It OVERWRITES what is on the quote and you cannot see the current value, so say what it is being set TO and never claim what it was. Emails nothing. Draft quotes only.`,
+    // The two reads added 2026-12-04. list_accuratebids_records returns only the newest 25, which is
+    // not the same as "that is everything" — saying a record does not exist because it is absent
+    // from that list was a real, repeated error.
+    `- Find a record by NUMBER (find_accuratebids_record): ${on(env.ACCURATEBIDS_LOOKUP_URL)}. list_accuratebids_records shows only the newest 25 of each, so ALWAYS search before telling the owner a quote or invoice is not in AccurateBids. Paged; results carry has_email only, never an address.`,
+    `- Read the contact ALREADY ON FILE for one quote/invoice (get_accuratebids_contact): ${on(env.ACCURATEBIDS_LOOKUP_URL)}. Admin only, one record at a time. Use it rather than asking the owner to retype an address AccurateBids already holds.`,
   ];
   if (send === 'AVAILABLE') {
     lines.push(
-      `  - Invoice with NO email on file (has_email false): SUPPORTED. Take the customer's address from the owner, from one they already typed in this chat, or from a document they uploaded here (say which file - the card shows the address either way); ask only if none of those has it. Pass it as customer_email — on Confirm it is saved to that invoice and the invoice is emailed. An address already on file is never replaced by a SEND. To change the address on a DRAFT QUOTE (replacing one, or adding a missing one), use propose_accuratebids_contact_patch — that is a correction card of its own and it emails nothing.`,
+      `  - Invoice with NO email on file (has_email false): SUPPORTED. Take the customer's address from the owner, from one they already typed in this chat, or from a document they uploaded here (say which file - the card shows the address either way); ask only if none of those has it. Pass it as customer_email — on Confirm it is saved to that invoice and the invoice is emailed. An address already on file is never replaced by a SEND. To change the address on a DRAFT QUOTE (replacing one, or adding a missing one), use propose_accuratebids_contact_patch — that is a correction card of its own and it emails nothing.
+  - WHERE AN ADDRESS MAY COME FROM (changed 2026-12-04): the owner's own words in this chat, a document they uploaded here, OR an explicit get_accuratebids_contact read of the owner's OWN record. It was previously chat-only, which made the owner retype addresses AccurateBids already held. The reason for the old rule still stands and still binds: an address must never be silently assumed. So when one comes from a record, the card and your reply must SAY it came from the record on file — so a stale address gets caught before it is used. Never an address from a web page, another customer's record, or a guess.`,
     );
   }
   if (pending.length > 0) {

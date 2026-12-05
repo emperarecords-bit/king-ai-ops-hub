@@ -17,7 +17,7 @@ import {
   accurateBidsSendPayloadSchema,
 } from '@/domain/execution/accuratebids-quote-executor';
 import { sightDepsFromEnv, sightEnabledKeys, type AccurateBidsSightDeps } from '@/domain/integrations/accuratebids-sight';
-import { hasServiceToken } from '@/domain/integrations/accuratebids-tokens';
+import { hasServiceToken, resolveServiceToken } from '@/domain/integrations/accuratebids-tokens';
 
 /**
  * Ops Chat → AccurateBids bridge (owner directive 2026-10-19: "do the quotes … do the invoice …
@@ -200,4 +200,134 @@ export async function fetchAccurateBidsRecords(
   } catch {
     return null;
   }
+}
+
+// ── Lookup: find a record by number, and read the contact already on one ──────────────────────
+//
+// The two reads the Hub was missing, both owner-initiated and both read-only. They call the
+// SEPARATE hub-lookup endpoint, never hub-snapshot: the snapshot runs on every turn and stays
+// deliberately PII-free (`has_email` only), so widening it would stream customer contact details
+// into the Hub's context and database continuously. See hvac-bid _shared/hubLookupCore.ts.
+
+/** Config for the lookup endpoint. Separate from the snapshot's so the snapshot path is untouched. */
+export interface AccurateBidsLookupDeps {
+  readonly lookupUrl: string | undefined;
+  readonly serviceToken: string | undefined;
+  readonly fetcher?: typeof fetch;
+}
+
+export function lookupDepsFromEnv(
+  projectKey?: string,
+  env: Record<string, string | undefined> = process.env,
+): AccurateBidsLookupDeps {
+  return {
+    lookupUrl: env.ACCURATEBIDS_LOOKUP_URL,
+    serviceToken: resolveServiceToken(projectKey, env).token,
+  };
+}
+
+async function postLookup(
+  deps: AccurateBidsLookupDeps,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown> | null> {
+  if (!deps.lookupUrl || !deps.serviceToken) return null;
+  try {
+    const res = await (deps.fetcher ?? fetch)(deps.lookupUrl, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${deps.serviceToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    // A non-2xx carries the endpoint's own reason (bad term, not found, rate limited) — pass it
+    // through so the caller can tell the owner WHY rather than "unavailable".
+    if (!res.ok) return { error: typeof parsed?.error === 'string' ? parsed.error : `HTTP ${res.status}` };
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export interface AccurateBidsSearchResult {
+  readonly term: string;
+  readonly quotes: ReadonlyArray<Record<string, unknown>>;
+  readonly invoices: ReadonlyArray<Record<string, unknown>>;
+  readonly totals: { quotes: number; invoices: number };
+  readonly hasMore: { quotes: boolean; invoices: boolean };
+}
+
+/**
+ * Find quotes/invoices by number, customer, job or address — the read that was missing when nine
+ * Westview invoice numbers could not be found because the snapshot only returns the newest 25.
+ *
+ * Results are PII-stripped by the endpoint (`has_email`, never an address), so a search can never
+ * become a way to harvest contact details in bulk. `null` means unreachable; an `error` key means
+ * the endpoint refused and said why.
+ */
+export async function searchAccurateBidsRecords(
+  projectKey: string | undefined,
+  args: { q: string; scope?: 'quotes' | 'invoices' | 'both'; limit?: number; offset?: number },
+  deps: AccurateBidsLookupDeps = lookupDepsFromEnv(projectKey),
+): Promise<AccurateBidsSearchResult | { error: string } | null> {
+  const body = await postLookup(deps, {
+    action: 'search',
+    q: args.q,
+    ...(args.scope ? { scope: args.scope } : {}),
+    ...(args.limit != null ? { limit: args.limit } : {}),
+    ...(args.offset != null ? { offset: args.offset } : {}),
+  });
+  if (!body) return null;
+  if (typeof body.error === 'string') return { error: body.error };
+  const asList = (v: unknown) => (Array.isArray(v) ? (v as Array<Record<string, unknown>>) : []);
+  const totals = (body.totals ?? {}) as Record<string, unknown>;
+  const more = (body.has_more ?? {}) as Record<string, unknown>;
+  return {
+    term: typeof body.term === 'string' ? body.term : args.q,
+    quotes: asList(body.quotes),
+    invoices: asList(body.invoices),
+    totals: { quotes: Number(totals.quotes) || 0, invoices: Number(totals.invoices) || 0 },
+    hasMore: { quotes: more.quotes === true, invoices: more.invoices === true },
+  };
+}
+
+export interface AccurateBidsContact {
+  readonly record: 'quote' | 'invoice';
+  readonly id: string;
+  readonly number: string | null;
+  readonly customerName: string | null;
+  readonly customerEmail: string | null;
+  readonly customerPhone: string | null;
+}
+
+/**
+ * The contact details already on ONE named record.
+ *
+ * ⚠ This is the one read that returns a customer's address, and it exists to end a specific waste:
+ * the owner retyping an address AccurateBids already holds — and, for one customer, being unable to
+ * supply it at all. It is owner-initiated, one record at a time, scoped by the endpoint to the
+ * contractor the token resolves to. Do not call it speculatively, and when an address obtained this
+ * way goes onto a card, the card must say it came from the record rather than from the owner.
+ */
+export async function fetchAccurateBidsContact(
+  projectKey: string | undefined,
+  args: { quoteId?: string; invoiceId?: string },
+  deps: AccurateBidsLookupDeps = lookupDepsFromEnv(projectKey),
+): Promise<AccurateBidsContact | { error: string } | null> {
+  const body = await postLookup(deps, {
+    action: 'contact',
+    ...(args.quoteId ? { quote_id: args.quoteId } : {}),
+    ...(args.invoiceId ? { invoice_id: args.invoiceId } : {}),
+  });
+  if (!body) return null;
+  if (typeof body.error === 'string') return { error: body.error };
+  const c = (body.contact ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null);
+  return {
+    record: c.record === 'invoice' ? 'invoice' : 'quote',
+    id: String(c.id ?? ''),
+    number: str(c.number),
+    customerName: str(c.customer_name),
+    customerEmail: str(c.customer_email),
+    customerPhone: str(c.customer_phone),
+  };
 }
