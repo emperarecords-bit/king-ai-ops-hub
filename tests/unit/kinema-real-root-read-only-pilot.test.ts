@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   REAL_ROOT_PILOT_PREFIXES,
   assertKinemaManifestsRemainOff,
   configuredRootPathSha256,
+  isDirectPilotExecution,
   parseRealRootPilotArguments,
   runRealRootReadOnlyPilot,
   withPilotTimeout,
@@ -18,7 +21,7 @@ const identityBytes = Buffer.from(`${JSON.stringify({
   bridgeId: 'kinema-local-v1',
   workspaceKey: 'cosmic-core',
   rootNonce: '0123456789abcdef'.repeat(4),
-})}\n`, 'utf8');
+})}${' '.repeat(17)}\n`, 'utf8');
 const identitySha256 = createHash('sha256').update(identityBytes).digest('hex');
 
 function fixtureRoot(options: { readonly omitBible?: boolean } = {}): string {
@@ -43,6 +46,25 @@ function writeAt(root: string, relativePath: string, bytes: string | Buffer): vo
   const path = join(root, ...relativePath.split('/'));
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, bytes);
+}
+
+function runPowerShellPilot(root: string) {
+  const windowsAppsPwsh = join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'WindowsApps', 'pwsh.exe');
+  const pwsh = existsSync(windowsAppsPwsh) ? windowsAppsPwsh : 'pwsh.exe';
+  const entrypoint = join(process.cwd(), 'scripts/kinema/run-real-root-read-only-pilot.ps1');
+  return spawnSync(pwsh, [
+    '-NoProfile',
+    '-File', entrypoint,
+    '-ConfirmRealRootReadOnlyPilot',
+    '-RootPath', root,
+    '-ExpectedRootPathSha256', configuredRootPathSha256(root),
+    '-ExpectedRootIdentity', identitySha256,
+  ], {
+    cwd: resolve(tmpdir()),
+    encoding: 'utf8',
+    timeout: 70_000,
+    windowsHide: true,
+  });
 }
 
 afterEach(() => {
@@ -106,6 +128,44 @@ describe('Gate 3A real-root read-only pilot against disposable fixtures', () => 
     expect(summary.scan.classifications.png).toBe(15);
   });
 
+  it.runIf(process.platform === 'win32')('runs the actual PowerShell entrypoint against an exact disposable C: fixture', () => {
+    const root = fixtureRoot();
+    expect(identityBytes).toHaveLength(174);
+    expect(resolve(root).toLocaleLowerCase('en-US').startsWith('c:\\')).toBe(true);
+    const result = runPowerShellPilot(root);
+
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    const summary = JSON.parse(result.stdout) as { result: string; scan: { prefixes: { entriesVisited: number }[] } };
+    expect(summary.result).toBe('passed');
+    expect(summary.scan.prefixes.map((prefix) => prefix.entriesVisited)).toEqual([1, 5, 19]);
+  }, 80_000);
+
+  it.runIf(process.platform === 'win32')('preserves a valid bounded blocked summary from the real child runner', () => {
+    const root = fixtureRoot();
+    const screenplay = join(root, ...REAL_ROOT_PILOT_PREFIXES[0].path.split('/'), 'screenplay.md');
+    linkSync(screenplay, join(root, 'outside-approved-prefix-hard-link.md'));
+    const result = runPowerShellPilot(root);
+
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe('');
+    const summary = JSON.parse(result.stdout) as { result: string; rejectedAnomalies: { code: string }[] };
+    expect(summary.result).toBe('blocked');
+    expect(summary.rejectedAnomalies).toEqual([expect.objectContaining({ code: 'hard_link' })]);
+  }, 80_000);
+
+  it.runIf(process.platform === 'win32')('matches direct execution when only the Windows file-URL drive casing differs', () => {
+    const entry = join(process.cwd(), 'scripts/kinema/real-root-read-only-pilot.ts');
+    const entryUrl = pathToFileURL(resolve(entry)).href;
+    const driveCaseVariant = entryUrl.replace(/^file:\/\/\/([a-z]):/i, (_match, drive: string) => (
+      `file:///${drive === drive.toLocaleLowerCase('en-US') ? drive.toLocaleUpperCase('en-US') : drive.toLocaleLowerCase('en-US')}:`
+    ));
+    expect(driveCaseVariant).not.toBe(entryUrl);
+    expect(isDirectPilotExecution(driveCaseVariant, entry, 'win32')).toBe(true);
+    expect(isDirectPilotExecution(driveCaseVariant, entry, 'linux')).toBe(false);
+  });
+
   it('blocks an incomplete inventory and emits only an enumerated anomaly', async () => {
     const root = fixtureRoot({ omitBible: true });
     const summary = await runRealRootReadOnlyPilot({
@@ -131,6 +191,25 @@ describe('Gate 3A real-root read-only pilot against disposable fixtures', () => 
       rootPath: root,
       expectedRootPathSha256: configuredRootPathSha256(root),
       expectedRootIdentity: createHash('sha256').update(invalidIdentityBytes).digest('hex'),
+    });
+    expect(summary.result).toBe('blocked');
+    expect(summary.rejectedAnomalies[0]?.code).toBe('sentinel_invalid');
+  });
+
+  it('binds root identity to the raw sentinel bytes, not canonical field values', async () => {
+    const root = fixtureRoot();
+    const semanticallyEquivalentBytes = Buffer.from(`${JSON.stringify({
+      schemaVersion: 1,
+      bridgeId: 'kinema-local-v1',
+      workspaceKey: 'cosmic-core',
+      rootNonce: '0123456789abcdef'.repeat(4),
+    })}${' '.repeat(16)}\r\n`, 'utf8');
+    expect(semanticallyEquivalentBytes).toHaveLength(174);
+    writeFileSync(join(root, 'KINEMA_ROOT_IDENTITY.json'), semanticallyEquivalentBytes);
+    const summary = await runRealRootReadOnlyPilot({
+      rootPath: root,
+      expectedRootPathSha256: configuredRootPathSha256(root),
+      expectedRootIdentity: identitySha256,
     });
     expect(summary.result).toBe('blocked');
     expect(summary.rejectedAnomalies[0]?.code).toBe('sentinel_invalid');

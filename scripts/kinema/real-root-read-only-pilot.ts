@@ -303,8 +303,8 @@ function classifyPilotError(error: unknown): string {
   if (/manifest.*OFF/i.test(message)) return 'manifest_not_off';
   if (/root path hash mismatch/i.test(message)) return 'root_path_mismatch';
   if (/root identity|sentinel/i.test(message)) return 'sentinel_invalid';
-  if (/link|reparse|escape/i.test(message)) return 'reparse_boundary';
   if (/hard-link/i.test(message)) return 'hard_link';
+  if (/link|reparse|escape/i.test(message)) return 'reparse_boundary';
   if (/case-fold collision/i.test(message)) return 'case_collision';
   if (/extension policy/i.test(message)) return 'extension_policy';
   if (/geometry/i.test(message)) return 'inventory_geometry';
@@ -331,8 +331,20 @@ async function main(): Promise<void> {
   if (summary.result !== 'passed') process.exitCode = 1;
 }
 
+export function isDirectPilotExecution(
+  importMetaUrl: string,
+  argvEntry: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!argvEntry) return false;
+  const entryUrl = pathToFileURL(resolve(argvEntry)).href;
+  return platform === 'win32'
+    ? importMetaUrl.toLocaleLowerCase('en-US') === entryUrl.toLocaleLowerCase('en-US')
+    : importMetaUrl === entryUrl;
+}
+
 const entry = process.argv[1];
-if (entry && import.meta.url === pathToFileURL(resolve(entry)).href) {
+if (isDirectPilotExecution(import.meta.url, entry)) {
   main().catch(() => {
     process.stderr.write('KINEMA real-root read-only pilot failed closed before bounded evidence.\n');
     process.exitCode = 1;
