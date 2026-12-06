@@ -10,7 +10,13 @@ import {
   validateDisposableRehearsalRoot,
 } from '@/domain/kinema/disposable-host-state';
 import type { KinemaHostDurableState } from '@/domain/kinema/outbound-host-client';
-import { assertLoopbackOnly, parseDisposableRehearsalArguments } from '../../scripts/kinema/disposable-host-rehearsal';
+import {
+  assertLoopbackOnly,
+  canonicalWindowsFileIdentity,
+  isExpectedWindowsSharingViolation,
+  parseDisposableRehearsalArguments,
+  requireProtocolRejection,
+} from '../../scripts/kinema/disposable-host-rehearsal';
 
 const roots: string[] = [];
 
@@ -166,10 +172,52 @@ describe('disposable rehearsal execution gates', () => {
     expect(() => assertLoopbackOnly('::1')).toThrow(/non-loopback/);
   });
 
+  it('requires an explicit Windows sharing-violation error for the exclusive-lock proof', () => {
+    expect(isExpectedWindowsSharingViolation(Object.assign(new Error('busy'), { code: 'EBUSY' }))).toBe(true);
+    expect(isExpectedWindowsSharingViolation(Object.assign(new Error('denied'), { code: 'EPERM' }))).toBe(true);
+    expect(isExpectedWindowsSharingViolation({ code: 'ERROR_SHARING_VIOLATION' })).toBe(true);
+    expect(isExpectedWindowsSharingViolation({ errno: 32 })).toBe(true);
+    expect(isExpectedWindowsSharingViolation(Object.assign(new Error('ACL denied'), { code: 'EACCES' }))).toBe(false);
+    expect(isExpectedWindowsSharingViolation(new Error('generic failure'))).toBe(false);
+  });
+
+  it('normalizes Windows device, case, and separator aliases to one canonical identity', () => {
+    expect(canonicalWindowsFileIdentity('\\\\?\\C:\\Temp\\KINEMA\\locked.md'))
+      .toBe(canonicalWindowsFileIdentity('c:/temp/kinema/locked.md'));
+    expect(canonicalWindowsFileIdentity('C:\\Temp\\KINEMA\\other.md'))
+      .not.toBe(canonicalWindowsFileIdentity('C:\\Temp\\KINEMA\\locked.md'));
+  });
+
+  it('accepts only the exact expected protocol rejection status and code', () => {
+    expect(() => requireProtocolRejection(
+      { status: 409, body: Buffer.from('{"error":"sequence_gap"}\n') },
+      409,
+      'sequence_gap',
+      'sequence gap',
+    )).not.toThrow();
+    expect(() => requireProtocolRejection(
+      { status: 200, body: Buffer.from('{"error":"sequence_gap"}\n') },
+      409,
+      'sequence_gap',
+      'sequence gap',
+    )).toThrow(/HTTP 200/);
+    expect(() => requireProtocolRejection(
+      { status: 409, body: Buffer.from('{"error":"other"}\n') },
+      409,
+      'sequence_gap',
+      'sequence gap',
+    )).toThrow(/unexpected rejection code/);
+  });
+
   it('keeps the foreground entrypoint unregistered and doubly confirmed', () => {
     const script = readFileSync(join(process.cwd(), 'scripts', 'kinema', 'run-disposable-host-rehearsal.ps1'), 'utf8');
+    const holder = readFileSync(join(process.cwd(), 'scripts', 'kinema', 'hold-disposable-lock.ps1'), 'utf8');
     expect(script).toContain('[switch] $ConfirmDisposableRehearsal');
     expect(script).toContain('--confirm-disposable-rehearsal');
     expect(script).not.toMatch(/New-Service|Register-ScheduledTask|New-NetFirewallRule|Import-PfxCertificate/i);
+    expect(holder).toContain("[System.IO.FileShare]::None");
+    expect(holder).toContain('LOCK_READY');
+    expect(holder).toContain('RELEASE_LOCK');
+    expect(holder).not.toMatch(/New-Service|Register-ScheduledTask|New-NetFirewallRule|Import-PfxCertificate/i);
   });
 });
