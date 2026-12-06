@@ -197,21 +197,7 @@ async function runReadOnlyObserverChecks(fixtureRoot: string, env: NodeJS.Proces
   if (shared.bytes.toString('utf8') !== 'shared-read-fixture\n') throw new Error('read-shared fixture content mismatch');
 
   const lockedPath = await realpath(join(fixtureRoot, 'pilot', 'locked.md'));
-  const lockHolder = await startExclusiveLockHolder(lockedPath, env);
-  try {
-    await expectBoundedFailure(
-      adapter.readFile('pilot/locked.md'),
-      2_000,
-      'locked file read',
-      isExpectedWindowsSharingViolation,
-    );
-  } finally {
-    await lockHolder.release();
-  }
-  const afterRelease = await adapter.readFile('pilot/locked.md');
-  if (!afterRelease.bytes.equals(LOCKED_FIXTURE_BYTES) || afterRelease.sha256 !== sha256(LOCKED_FIXTURE_BYTES)) {
-    throw new Error('locked fixture identity or content changed after release');
-  }
+  await verifyExclusiveLockFixture({ adapter, lockedPath, env });
   await expectBoundedFailure(adapter.readFile('pilot/junction/escape.md'), 2_000, 'junction read');
 
   let writeDenied = false;
@@ -238,6 +224,29 @@ async function runReadOnlyObserverChecks(fixtureRoot: string, env: NodeJS.Proces
     junctionRejection: 'passed',
     ntfsWriteDenial: 'passed',
   };
+}
+
+export async function verifyExclusiveLockFixture(options: {
+  readonly adapter: KinemaReadOnlyAdapter;
+  readonly lockedPath: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const { adapter, lockedPath, env } = options;
+  const lockHolder = await startExclusiveLockHolder(lockedPath, env);
+  try {
+    await expectBoundedFailure(
+      adapter.readFile('pilot/locked.md'),
+      2_000,
+      'locked file read',
+      isExpectedWindowsSharingViolation,
+    );
+  } finally {
+    await lockHolder.release();
+  }
+  const afterRelease = await adapter.readFile('pilot/locked.md');
+  if (!afterRelease.bytes.equals(LOCKED_FIXTURE_BYTES) || afterRelease.sha256 !== sha256(LOCKED_FIXTURE_BYTES)) {
+    throw new Error('locked fixture identity or content changed after release');
+  }
 }
 
 interface ExclusiveLockHolder {
