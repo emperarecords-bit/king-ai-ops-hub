@@ -44,16 +44,21 @@ foreach ($component in $remainder.Split([System.IO.Path]::DirectorySeparatorChar
 
 $stream = $null
 $hasher = $null
+$rangeLocked = $false
 try {
   $stream = [System.IO.File]::Open(
     $canonicalTarget,
     [System.IO.FileMode]::Open,
     [System.IO.FileAccess]::Read,
-    [System.IO.FileShare]::None
+    [System.IO.FileShare]::Read
   )
   $hasher = [System.Security.Cryptography.SHA256]::Create()
   $hash = [Convert]::ToHexString($hasher.ComputeHash($stream)).ToLowerInvariant()
   $stream.Position = 0
+  # The wrapper deliberately denies write access. Windows can downgrade a share-none read handle to
+  # FILE_SHARE_READ when the caller lacks write permission, so use an exclusive byte-range lock instead.
+  $stream.Lock(0, [long]::MaxValue)
+  $rangeLocked = $true
   $encodedIdentity = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($canonicalTarget))
   [Console]::Out.WriteLine("LOCK_READY`t$encodedIdentity`t$hash")
   [Console]::Out.Flush()
@@ -63,6 +68,7 @@ try {
     throw 'The lock holder did not receive the exact release signal.'
   }
 } finally {
+  if ($rangeLocked -and $stream) { $stream.Unlock(0, [long]::MaxValue) }
   if ($hasher) { $hasher.Dispose() }
   if ($stream) { $stream.Dispose() }
 }

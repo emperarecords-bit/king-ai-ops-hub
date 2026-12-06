@@ -1,5 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -10,12 +12,14 @@ import {
   validateDisposableRehearsalRoot,
 } from '@/domain/kinema/disposable-host-state';
 import type { KinemaHostDurableState } from '@/domain/kinema/outbound-host-client';
+import { KinemaReadOnlyAdapter } from '@/domain/kinema/read-only-adapter';
 import {
   assertLoopbackOnly,
   canonicalWindowsFileIdentity,
   isExpectedWindowsSharingViolation,
   parseDisposableRehearsalArguments,
   requireProtocolRejection,
+  verifyExclusiveLockFixture,
 } from '../../scripts/kinema/disposable-host-rehearsal';
 
 const roots: string[] = [];
@@ -209,13 +213,64 @@ describe('disposable rehearsal execution gates', () => {
     )).toThrow(/unexpected rejection code/);
   });
 
+  it.runIf(process.platform === 'win32' && !isForbiddenWindowsTempDrive(resolve(tmpdir()), 'win32'))(
+    'holds the exact observer content read behind the real Windows exclusive lock until RELEASE_LOCK',
+    async () => {
+      const rehearsal = rehearsalRoot();
+      const fixtureRoot = join(rehearsal, 'root');
+      const pilotRoot = join(fixtureRoot, 'pilot');
+      mkdirSync(pilotRoot, { recursive: true });
+      const identityBytes = Buffer.from(`${JSON.stringify({
+        schemaVersion: 1,
+        bridgeId: 'kinema-local-v1',
+        workspaceKey: 'cosmic-core',
+        rootNonce: 'a'.repeat(32),
+      })}\n`, 'utf8');
+      writeFileSync(join(fixtureRoot, 'KINEMA_ROOT_IDENTITY.json'), identityBytes);
+      const lockedPath = join(pilotRoot, 'locked.md');
+      writeFileSync(lockedPath, 'exclusive-lock-fixture\n');
+      const pwshPath = execFileSync('where.exe', ['pwsh.exe'], { encoding: 'utf8' }).split(/\r?\n/).find(Boolean);
+      expect(pwshPath).toBeTruthy();
+      const adapter = new KinemaReadOnlyAdapter({
+        rootPath: fixtureRoot,
+        expectedRootIdentity: createHash('sha256').update(identityBytes).digest('hex'),
+      });
+      const aclEnv = { ...process.env, KINEMA_LOCK_TEST_ROOT: fixtureRoot };
+      const originalSddl = execFileSync(pwshPath!, ['-NoProfile', '-Command', [
+        "$acl = Get-Acl -LiteralPath $env:KINEMA_LOCK_TEST_ROOT",
+        "$original = $acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::All)",
+        "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User",
+        "$rights = [System.Security.AccessControl.FileSystemRights]::WriteData -bor [System.Security.AccessControl.FileSystemRights]::AppendData -bor [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor [System.Security.AccessControl.FileSystemRights]::CreateDirectories -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes",
+        "$rule = [System.Security.AccessControl.FileSystemAccessRule]::new($sid, $rights, [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit', [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Deny)",
+        '[void] $acl.AddAccessRule($rule)',
+        'Set-Acl -LiteralPath $env:KINEMA_LOCK_TEST_ROOT -AclObject $acl',
+        '[Console]::Out.Write($original)',
+      ].join('; ')], { encoding: 'utf8', env: aclEnv });
+      try {
+        await expect(verifyExclusiveLockFixture({
+          adapter,
+          lockedPath: await realpath(lockedPath),
+          env: { ...process.env, KINEMA_REHEARSAL_PWSH_PATH: pwshPath! },
+        })).resolves.toBeUndefined();
+      } finally {
+        execFileSync(pwshPath!, ['-NoProfile', '-Command', [
+          '$acl = [System.Security.AccessControl.DirectorySecurity]::new()',
+          '$acl.SetSecurityDescriptorSddlForm($env:KINEMA_LOCK_TEST_SDDL)',
+          'Set-Acl -LiteralPath $env:KINEMA_LOCK_TEST_ROOT -AclObject $acl',
+        ].join('; ')], { env: { ...aclEnv, KINEMA_LOCK_TEST_SDDL: originalSddl } });
+      }
+    },
+    15_000,
+  );
+
   it('keeps the foreground entrypoint unregistered and doubly confirmed', () => {
     const script = readFileSync(join(process.cwd(), 'scripts', 'kinema', 'run-disposable-host-rehearsal.ps1'), 'utf8');
     const holder = readFileSync(join(process.cwd(), 'scripts', 'kinema', 'hold-disposable-lock.ps1'), 'utf8');
     expect(script).toContain('[switch] $ConfirmDisposableRehearsal');
     expect(script).toContain('--confirm-disposable-rehearsal');
     expect(script).not.toMatch(/New-Service|Register-ScheduledTask|New-NetFirewallRule|Import-PfxCertificate/i);
-    expect(holder).toContain("[System.IO.FileShare]::None");
+    expect(holder).toContain('$stream.Lock(0, [long]::MaxValue)');
+    expect(holder).toContain('$stream.Unlock(0, [long]::MaxValue)');
     expect(holder).toContain('LOCK_READY');
     expect(holder).toContain('RELEASE_LOCK');
     expect(holder).not.toMatch(/New-Service|Register-ScheduledTask|New-NetFirewallRule|Import-PfxCertificate/i);
