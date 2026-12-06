@@ -21,6 +21,8 @@ The second repository-only increment adds an unregistered read-only adapter. It 
 
 The third repository-only increment adds bounded, deterministic directory discovery plus completed-job observation. Discovery accepts only one top-level read prefix, caps files, depth, directory entries, per-file bytes, and total bytes, rejects links/special files/case collisions, detects directory mutation, and returns metadata and hashes rather than file contents. Completed-job observation requires the exact approved handoff SHA-256 after it moves to `jobs/completed/`, reads only explicitly named `reports/` and `output/` evidence, validates JSON reports, and produces an observation hash. Test-only hooks deterministically prove that directory mutation after enumeration and file mutation after the initial identity check both fail closed. These APIs remain unregistered and are tested only with disposable roots.
 
+The fourth repository-only increment specifies the [outbound-only Windows host transport](./kinema-windows-host-transport.md). It adds strict protocol, receiver, credential, replay, pause/kill-switch, audit, compatibility, backoff, service-identity, update, and rollback contracts behind an OFF manifest. Both sides remain unregistered and use injected in-memory ports only; no host listener, API route, database storage, network adapter, credential, service, schedule, write, or process launch exists.
+
 ## Separation of authority
 
 The future bridge must expose three independently gated capabilities:
@@ -73,7 +75,7 @@ No schedule may be enabled until source indexing, output observation, owner acce
 ## Next gates
 
 1. Decide whether the KINEMA pipeline has a Git repository suitable for a workspace repository link.
-2. Specify the host bridge transport, service identity, authentication, audit receipt, and upgrade/rollback mechanism.
-3. Specify the outbound-only Windows transport, service identity, authentication, audit receipt, update, and rollback contracts.
+2. Review and merge the outbound-only host transport contract; durable Hub storage/API registration remains a separate OFF-by-default repository gate.
+3. Build a signed disposable Windows package and Windows Credential Manager/state adapters without real-root authority.
 4. Rehearse the complete read-only loop before requesting any authority to access the real KINEMA root.
-5. Treat real-root access, write staging, schedule enablement, and production use as separate owner gates.
+5. Treat real-root access, write staging, schedule enablement, process launch, and production use as separate owner gates.
