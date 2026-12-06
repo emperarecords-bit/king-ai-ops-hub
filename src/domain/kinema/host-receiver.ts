@@ -155,16 +155,6 @@ export class KinemaHostReceiver {
 
     const hostVersion = envelope.payload.hostVersion;
     const control = decideControl(credential, hostVersion, this.#options.minimumHostVersion, this.#options.maximumHostVersion);
-    if (envelope.kind === 'inventory_report' && control.disposition !== 'idle') {
-      await this.#audit({
-        ...auditBase,
-        authOutcome: 'accepted',
-        sequenceOutcome: 'not_attempted',
-        disposition: control.disposition,
-        reasonCode: control.reasonCode,
-      });
-      return errorResult(423, control.reasonCode);
-    }
     const partialResponse = {
       protocolVersion: KINEMA_HOST_PROTOCOL_VERSION,
       bridgeId: KINEMA_BRIDGE_ID,
@@ -186,6 +176,17 @@ export class KinemaHostReceiver {
       ...partialResponse,
       receiptSha256: kinemaHubReceiptHash(partialResponse),
     };
+    if (control.disposition !== 'idle') {
+      await this.#audit({
+        ...auditBase,
+        authOutcome: 'accepted',
+        sequenceOutcome: 'not_attempted',
+        disposition: control.disposition,
+        reasonCode: control.reasonCode,
+      });
+      if (envelope.kind !== 'poll') return errorResult(423, control.reasonCode);
+      return { status: 200, headers: responseHeaders(), body: serializeKinemaMessage(response) };
+    }
     const claim = await this.#options.store.acceptRequest({
       credentialId: credential.credentialId,
       envelope,

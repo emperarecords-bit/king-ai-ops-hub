@@ -190,6 +190,18 @@ export class KinemaOutboundHostClient {
     if (response.requestId !== envelope.requestId || response.acceptedSequence !== envelope.sequence) {
       return { outcome: 'failed_closed', reason: 'hub_response_binding_mismatch', nextDelayMs: null };
     }
+    if (response.disposition === 'pause') {
+      await this.#options.state.save({ ...state, pending: null, consecutiveFailures: 0 });
+      return { outcome: 'paused', reason: response.reasonCode, nextDelayMs: response.pollAfterMs, response };
+    }
+    if (response.disposition === 'stop') {
+      await this.#options.state.save({ ...state, pending: null, consecutiveFailures: 0 });
+      return { outcome: 'stopped', reason: response.reasonCode, nextDelayMs: response.pollAfterMs, response };
+    }
+    if (response.disposition === 'upgrade_required') {
+      await this.#options.state.save({ ...state, pending: null, consecutiveFailures: 0 });
+      return { outcome: 'upgrade_required', reason: response.reasonCode, nextDelayMs: response.pollAfterMs, response };
+    }
     const nextState: KinemaHostDurableState = {
       lastAcceptedSequence: envelope.sequence,
       lastHubReceiptId: response.receiptId,
@@ -197,15 +209,6 @@ export class KinemaOutboundHostClient {
       consecutiveFailures: 0,
     };
     await this.#options.state.save(nextState);
-    if (response.disposition === 'pause') {
-      return { outcome: 'paused', reason: response.reasonCode, nextDelayMs: response.pollAfterMs, response };
-    }
-    if (response.disposition === 'stop') {
-      return { outcome: 'stopped', reason: response.reasonCode, nextDelayMs: response.pollAfterMs, response };
-    }
-    if (response.disposition === 'upgrade_required') {
-      return { outcome: 'upgrade_required', reason: response.reasonCode, nextDelayMs: response.pollAfterMs, response };
-    }
     return { outcome: 'accepted', reason: response.reasonCode, nextDelayMs: response.pollAfterMs, response };
   }
 
