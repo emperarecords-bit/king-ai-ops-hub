@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   KINEMA_MAX_READ_BYTES,
   KINEMA_ROOT_IDENTITY_FILE,
@@ -133,5 +133,19 @@ describe('KINEMA read-only adapter against disposable fixtures', () => {
   it('contains no process-launch or filesystem-write implementation', () => {
     const source = readFileSync(join(process.cwd(), 'src/domain/kinema/read-only-adapter.ts'), 'utf8');
     expect(source).not.toMatch(/node:child_process|\bspawn(?:Sync)?\b|\bexec(?:File|Sync)?\b|\bwriteFile(?:Sync)?\b|\bmkdir(?:Sync)?\b/);
+  });
+
+  it('refuses fault-injection hooks outside the test environment', () => {
+    const root = fixtureRoot();
+    vi.stubEnv('NODE_ENV', 'production');
+    try {
+      expect(() => new KinemaReadOnlyAdapter({
+        rootPath: root,
+        expectedRootIdentity: identitySha,
+        testingHooks: { afterDirectoryListed() {} },
+      })).toThrow('test-only');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

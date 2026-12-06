@@ -19,6 +19,8 @@ It does **not** add a host service, local-folder link, executor registration, en
 
 The second repository-only increment adds an unregistered read-only adapter. It accepts an absolute fixture root and an owner-approved identity hash through constructor injection, verifies an exact `KINEMA_ROOT_IDENTITY.json` sentinel, rejects links/reparse boundaries and hard-linked files, enforces containment and bounded reads, and returns bytes plus SHA-256 evidence. Its tests use disposable temporary directories only. The manifest remains OFF and there is still no host transport or live configuration that can construct the adapter.
 
+The third repository-only increment adds bounded, deterministic directory discovery plus completed-job observation. Discovery accepts only one top-level read prefix, caps files, depth, directory entries, per-file bytes, and total bytes, rejects links/special files/case collisions, detects directory mutation, and returns metadata and hashes rather than file contents. Completed-job observation requires the exact approved handoff SHA-256 after it moves to `jobs/completed/`, reads only explicitly named `reports/` and `output/` evidence, validates JSON reports, and produces an observation hash. Test-only hooks deterministically prove that directory mutation after enumeration and file mutation after the initial identity check both fail closed. These APIs remain unregistered and are tested only with disposable roots.
+
 ## Separation of authority
 
 The future bridge must expose three independently gated capabilities:
@@ -72,7 +74,6 @@ No schedule may be enabled until source indexing, output observation, owner acce
 
 1. Decide whether the KINEMA pipeline has a Git repository suitable for a workspace repository link.
 2. Specify the host bridge transport, service identity, authentication, audit receipt, and upgrade/rollback mechanism.
-3. Add bounded directory discovery and completed-job/render-evidence observation against disposable fixtures; the current adapter reads only an exact requested path and performs no enumeration.
-4. Add deterministic mutation/fault injection around the pre/post-read identity checks.
-5. Rehearse the complete read-only loop before requesting any authority to access the real KINEMA root.
-6. Treat real-root access, write staging, schedule enablement, and production use as separate owner gates.
+3. Specify the outbound-only Windows transport, service identity, authentication, audit receipt, update, and rollback contracts.
+4. Rehearse the complete read-only loop before requesting any authority to access the real KINEMA root.
+5. Treat real-root access, write staging, schedule enablement, and production use as separate owner gates.
