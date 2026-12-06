@@ -1,14 +1,14 @@
 # KINEMA local bridge preparation
 
-**Status:** repository-only contract; no host adapter, filesystem access, schedule, or live capability  
-**Workspace:** `cosmic-core`  
+**Status:** repository-only contract; no host adapter, filesystem access, schedule, or live capability
+**Workspace:** `cosmic-core`
 **Bridge:** `kinema-local-v1`
 
 ## Boundary
 
 Cosmic Core renders on the owner's Windows hardware. The Hub must never render, launch Blender, inherit the owner's environment, or gain arbitrary access to the machine. Its future role is limited to preparing a complete per-shot handoff, staging exactly one JSON job under the approved KINEMA root, and observing bounded render evidence after the owner-controlled worker completes it.
 
-This increment adds only:
+The first increment adds only:
 
 - an OFF-by-default manifest with no host path, credentials, schedule, or enabled capability;
 - a pure canonical handoff contract;
@@ -16,6 +16,8 @@ This increment adds only:
 - adversarial unit tests that perform no filesystem or process operation.
 
 It does **not** add a host service, local-folder link, executor registration, environment variable, database migration, scheduler registration, render invocation, file write, deployment, secret, or live workspace change.
+
+The second repository-only increment adds an unregistered read-only adapter. It accepts an absolute fixture root and an owner-approved identity hash through constructor injection, verifies an exact `KINEMA_ROOT_IDENTITY.json` sentinel, rejects links/reparse boundaries and hard-linked files, enforces containment and bounded reads, and returns bytes plus SHA-256 evidence. Its tests use disposable temporary directories only. The manifest remains OFF and there is still no host transport or live configuration that can construct the adapter.
 
 ## Separation of authority
 
@@ -70,7 +72,7 @@ No schedule may be enabled until source indexing, output observation, owner acce
 
 1. Decide whether the KINEMA pipeline has a Git repository suitable for a workspace repository link.
 2. Specify the host bridge transport, service identity, authentication, audit receipt, and upgrade/rollback mechanism.
-3. Implement read-only source discovery against a disposable fixture root; test junction, reparse, case, mutation, truncation, and unavailable-root behavior.
-4. Implement read-only completed-job and render-evidence observation against disposable fixtures.
-5. Rehearse the complete read-only loop before requesting any authority to stage a handoff.
-6. Treat write staging, real KINEMA-root access, schedule enablement, and production use as separate owner gates.
+3. Add bounded directory discovery and completed-job/render-evidence observation against disposable fixtures; the current adapter reads only an exact requested path and performs no enumeration.
+4. Add deterministic mutation/fault injection around the pre/post-read identity checks.
+5. Rehearse the complete read-only loop before requesting any authority to access the real KINEMA root.
+6. Treat real-root access, write staging, schedule enablement, and production use as separate owner gates.
