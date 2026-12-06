@@ -75,8 +75,8 @@ export const STAGING_PINS: ReleasePins = {
   databaseIdentity: 'king_ai_ops_hub_staging',
   snapshotProvider: FLY_VOLUMES_PROVIDER,
   providerAdapterVersion: FLY_VOLUMES_ADAPTER_VERSION,
-  // Bumped 2026-11-11 to the current committed target 0088_ops_chat_usage / 89 committed migrations — the same
-  // migration set PRODUCTION_PINS already binds. The endpoint/count are a fail-closed tripwire: a source tree whose
+  // Bumped 2026-12-06 to the current committed target 0091 / 92 committed migrations — the same migration set
+  // PRODUCTION_PINS already binds. The endpoint/count are a fail-closed tripwire: a source tree whose
   // endpoint/count differs is rejected in deriveMigrationFacts, so a stale pin does not mis-sign — it refuses to
   // sign at all. These values MUST be bumped in the same change that adds a migration; the tree-coupled test in
   // tests/unit/gbackup-sign-staging-receipt.test.ts ("pins the actual migration endpoint and count") fails CI
@@ -84,8 +84,8 @@ export const STAGING_PINS: ReleasePins = {
   // at 0078 / 79 and silently blocked every staging signing run from 0079 onward.
   // The actual staging APPLIED_COUNT is NOT baked here — staging must pass it as an explicit runtime input
   // (requireExplicitAppliedCount), so the signer never presumes staging is already migrated to some prefix.
-  expectedMigrationEndpoint: '0090_verification_storage_quota',
-  expectedCommittedMigrationCount: 91,
+  expectedMigrationEndpoint: '0091_smiling_daimon_hellstrom',
+  expectedCommittedMigrationCount: 92,
   requireExplicitAppliedCount: true,
 } as const;
 

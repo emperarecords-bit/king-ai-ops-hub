@@ -1997,3 +1997,194 @@ $fn$;
 alter function app.refund_verification_quota(bigint) owner to verification_quota_agent;
 revoke all on function app.refund_verification_quota(bigint) from public;
 grant execute on function app.refund_verification_quota(bigint) to verification_retention_agent;
+-- ─────────────────── KINEMA Gate 4B: dedicated bridge receiver ───────────────────
+-- These machine-auth tables are pre-tenant by design. app_server receives NO direct table
+-- privileges. Its only access is through three fixed SECURITY DEFINER functions owned by a
+-- login-less, narrowly-granted role. Tables have RLS enabled with no policies; only the BYPASSRLS
+-- function owner and the migration owner used by the explicit admin helper can reach rows. The block is guarded because CURRENT rls.sql
+-- is also exercised against accepted legacy schemas before migration 0091 exists.
+do $$
+begin
+  if not exists (select from pg_roles where rolname = 'kinema_bridge_gateway') then
+    create role kinema_bridge_gateway nologin nosuperuser bypassrls;
+  end if;
+  alter role kinema_bridge_gateway nologin nosuperuser bypassrls nocreatedb nocreaterole;
+end
+$$;
+grant usage, create on schema app to kinema_bridge_gateway;
+
+do $$
+begin
+  if to_regclass('public.kinema_bridge_credentials') is not null then
+    revoke all on kinema_bridge_credentials, kinema_bridge_controls,
+      kinema_bridge_receipts, kinema_bridge_audit_logs from app_server;
+    grant select, update on kinema_bridge_credentials to kinema_bridge_gateway;
+    -- PostgreSQL row-locking clauses require UPDATE privilege even for FOR SHARE. The role is
+    -- NOLOGIN and reaches this table only through the fixed function below; app_server still has none.
+    grant select, update on kinema_bridge_controls to kinema_bridge_gateway;
+    grant select, insert on kinema_bridge_receipts, kinema_bridge_audit_logs to kinema_bridge_gateway;
+    grant usage on all sequences in schema public to kinema_bridge_gateway;
+
+    alter table kinema_bridge_credentials enable row level security;
+    alter table kinema_bridge_controls enable row level security;
+    alter table kinema_bridge_receipts enable row level security;
+    alter table kinema_bridge_audit_logs enable row level security;
+  end if;
+end
+$$;
+
+create or replace function app.lookup_kinema_bridge_credential(p_credential_id uuid)
+returns table (
+  credential_id uuid, bridge_id text, workspace_key text, host_instance_id uuid,
+  token_hash_hex text, token_salt_hex text, enabled boolean, paused boolean,
+  kill_switch_tripped boolean, revoked_at timestamptz, expires_at timestamptz,
+  control_version integer
+)
+language plpgsql stable security definer set search_path = pg_catalog as $fn$
+begin
+  return query
+    select c.id, c.bridge_id, c.workspace_key, c.host_instance_id,
+           c.secret_hash, c.secret_salt, c.enabled,
+           (ctl.state = 'paused'), (ctl.state = 'killed'), c.revoked_at, c.expires_at,
+           ctl.control_version
+      from public.kinema_bridge_credentials c
+      join public.kinema_bridge_controls ctl
+        on ctl.bridge_id = c.bridge_id and ctl.workspace_key = c.workspace_key
+     where c.id = p_credential_id;
+end
+$fn$;
+alter function app.lookup_kinema_bridge_credential(uuid) owner to kinema_bridge_gateway;
+revoke all on function app.lookup_kinema_bridge_credential(uuid) from public;
+grant execute on function app.lookup_kinema_bridge_credential(uuid) to app_server;
+
+create or replace function app.accept_kinema_bridge_request(
+  p_credential_id uuid,
+  p_request_id uuid,
+  p_sequence bigint,
+  p_request_sha256 text,
+  p_request_kind text,
+  p_expected_control_version integer,
+  p_first_audit_sequence bigint,
+  p_first_audit_previous_hash text,
+  p_last_audit_sequence bigint,
+  p_last_audit_hash text,
+  p_report_evidence jsonb,
+  p_response jsonb
+)
+returns table (outcome text, reason_code text, stored_response jsonb)
+language plpgsql volatile security definer set search_path = pg_catalog as $fn$
+declare
+  v_bridge_id text;
+  v_workspace_key text;
+  v_last_sequence bigint;
+  v_last_audit_sequence bigint;
+  v_last_audit_hash text;
+  v_control_version integer;
+  v_control_state text;
+  v_prior_sequence bigint;
+  v_prior_sha256 text;
+  v_prior_response jsonb;
+begin
+  select bridge_id, workspace_key, last_sequence, last_audit_sequence, last_audit_hash
+    into v_bridge_id, v_workspace_key, v_last_sequence, v_last_audit_sequence, v_last_audit_hash
+    from public.kinema_bridge_credentials
+   where id = p_credential_id
+   for update;
+  if not found then
+    return query select 'rejected'::text, 'request_conflict'::text, null::jsonb;
+    return;
+  end if;
+  select control_version, state into v_control_version, v_control_state
+    from public.kinema_bridge_controls
+   where bridge_id = v_bridge_id and workspace_key = v_workspace_key
+   for share;
+  if not found or v_control_version <> p_expected_control_version or v_control_state <> 'active' then
+    return query select 'rejected'::text, 'control_changed'::text, null::jsonb;
+    return;
+  end if;
+
+  select sequence, request_sha256, response into v_prior_sequence, v_prior_sha256, v_prior_response
+    from public.kinema_bridge_receipts
+   where credential_id = p_credential_id and request_id = p_request_id;
+  if found then
+    if v_prior_sequence = p_sequence and v_prior_sha256 = p_request_sha256 then
+      return query select 'replayed'::text, null::text, v_prior_response;
+    else
+      return query select 'rejected'::text, 'request_conflict'::text, null::jsonb;
+    end if;
+    return;
+  end if;
+  if p_sequence <= v_last_sequence then
+    return query select 'rejected'::text, 'sequence_replay'::text, null::jsonb;
+    return;
+  end if;
+  if p_sequence <> v_last_sequence + 1 then
+    return query select 'rejected'::text, 'sequence_gap'::text, null::jsonb;
+    return;
+  end if;
+  if p_request_kind = 'audit_batch' and
+     (p_first_audit_sequence is null or p_last_audit_sequence is null or p_last_audit_hash is null or
+      p_first_audit_sequence <> v_last_audit_sequence + 1 or
+      p_first_audit_previous_hash is distinct from v_last_audit_hash) then
+    return query select 'rejected'::text, 'audit_chain_conflict'::text, null::jsonb;
+    return;
+  end if;
+
+  insert into public.kinema_bridge_receipts
+    (id, credential_id, request_id, sequence, request_sha256, request_kind,
+     report_evidence, response, received_at)
+  values
+    ((p_response->>'receiptId')::uuid, p_credential_id, p_request_id, p_sequence,
+     p_request_sha256, p_request_kind, coalesce(p_report_evidence, '{}'::jsonb),
+     p_response, (p_response->>'receivedAt')::timestamptz);
+
+  update public.kinema_bridge_credentials
+     set last_sequence = p_sequence,
+         last_audit_sequence = case when p_request_kind = 'audit_batch' then p_last_audit_sequence else last_audit_sequence end,
+         last_audit_hash = case when p_request_kind = 'audit_batch' then p_last_audit_hash else last_audit_hash end,
+         updated_at = now()
+   where id = p_credential_id;
+  return query select 'accepted'::text, null::text, p_response;
+end
+$fn$;
+alter function app.accept_kinema_bridge_request(uuid, uuid, bigint, text, text, integer, bigint, text, bigint, text, jsonb, jsonb)
+  owner to kinema_bridge_gateway;
+revoke all on function app.accept_kinema_bridge_request(uuid, uuid, bigint, text, text, integer, bigint, text, bigint, text, jsonb, jsonb)
+  from public;
+grant execute on function app.accept_kinema_bridge_request(uuid, uuid, bigint, text, text, integer, bigint, text, bigint, text, jsonb, jsonb)
+  to app_server;
+
+create or replace function app.append_kinema_bridge_audit(
+  p_occurred_at timestamptz,
+  p_credential_id uuid,
+  p_host_instance_id uuid,
+  p_request_id uuid,
+  p_sequence bigint,
+  p_request_sha256 text,
+  p_auth_outcome text,
+  p_sequence_outcome text,
+  p_disposition text,
+  p_reason_code text
+)
+returns void
+language plpgsql volatile security definer set search_path = pg_catalog as $fn$
+begin
+  if p_sequence_outcome = 'replayed' then
+    return;
+  end if;
+  insert into public.kinema_bridge_audit_logs
+    (occurred_at, credential_id, host_instance_id, request_id, sequence, request_sha256,
+     auth_outcome, sequence_outcome, disposition, reason_code)
+  values
+    (p_occurred_at, p_credential_id, p_host_instance_id, p_request_id, p_sequence,
+     p_request_sha256, p_auth_outcome, p_sequence_outcome, p_disposition, p_reason_code)
+  on conflict (credential_id, request_id, request_sha256, auth_outcome, sequence_outcome, disposition, reason_code)
+  do nothing;
+end
+$fn$;
+alter function app.append_kinema_bridge_audit(timestamptz, uuid, uuid, uuid, bigint, text, text, text, text, text)
+  owner to kinema_bridge_gateway;
+revoke all on function app.append_kinema_bridge_audit(timestamptz, uuid, uuid, uuid, bigint, text, text, text, text, text)
+  from public;
+grant execute on function app.append_kinema_bridge_audit(timestamptz, uuid, uuid, uuid, bigint, text, text, text, text, text)
+  to app_server;

@@ -21,10 +21,10 @@ export const PRODUCTION_PINS: ReleasePins = {
   // Bumped 2026-10-14 (0085 rich_queen_noir — Ops Chat owner->assistant reply linkage: ops_chat_messages.reply_to_message_id).
   // Bumped 2026-10-20 (0087 kind_nicolaos — P4 Ops Chat provenance: nullable ops_chat_proposal_id on tasks /
   // run_jobs / runs + immutability trigger).
-  // Bumped 2026-10-25 (0088 ops_chat_usage — per-turn Ops Chat tokens/web searches/cost, user-scoped, append-only;
-  // a new table only, no change to existing tables).
-  expectedMigrationEndpoint: '0090_verification_storage_quota',
-  expectedCommittedMigrationCount: 91,
+  // Bumped 2026-12-06 (0091 KINEMA bridge receiver — additive credentials/control/receipt/audit tables;
+  // both KINEMA manifests remain OFF and no credential is provisioned by the migration).
+  expectedMigrationEndpoint: '0091_smiling_daimon_hellstrom',
+  expectedCommittedMigrationCount: 92,
   /**
    * Production REQUIRES an explicit APPLIED_COUNT at signing time and never falls back to a baked default. The
    * previous `defaultAppliedCount: 68` was a stale assumption (production has since applied through 0078) and, if
