@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "bridgeId": "kinema-local-v1",
+  "workspaceKey": "cosmic-core",
+  "mode": "contract-only",
+  "enabled": false,
+  "root": {
+    "pathSource": "owner-controlled-local-config",
+    "expectedIdentity": "__OWNER_APPROVED_KINEMA_ROOT_IDENTITY__"
+  },
+  "capabilities": {
+    "indexSources": false,
+    "observeCompletedJobs": false,
+    "ingestRenderEvidence": false,
+    "stageHandoffs": false,
+    "launchProcesses": false,
+    "launchBlender": false
+  },
+  "paths": {
+    "readPrefixes": [
+      "pilot/",
+      "assets/",
+      "reports/",
+      "output/",
+      "jobs/completed/"
+    ],
+    "handoffWritePrefix": "jobs/pending/"
+  },
+  "standingWork": {
+    "enabled": false,
+    "scheduleId": null
+  }
+}
