@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { KINEMA_BRIDGE_ID, KINEMA_WORKSPACE_KEY } from './bridge-contract';
+import type { KinemaInventoryChangeReport } from './inventory-reporting';
 import {
   KINEMA_HOST_CAPABILITIES_OFF,
   KINEMA_HOST_MAX_RESPONSE_BYTES,
@@ -29,8 +30,8 @@ export interface KinemaOutboundRequest {
   readonly method: 'POST';
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Uint8Array;
-  readonly timeoutMs: typeof KINEMA_HOST_REQUEST_TIMEOUT_MS;
-  readonly maximumResponseBytes: typeof KINEMA_HOST_MAX_RESPONSE_BYTES;
+  readonly timeoutMs: number;
+  readonly maximumResponseBytes: number;
 }
 
 export interface KinemaOutboundResponse {
@@ -112,6 +113,14 @@ export class KinemaOutboundHostClient {
     });
   }
 
+  async reportInventory(report: KinemaInventoryChangeReport): Promise<KinemaHostExchangeResult> {
+    return this.#exchange('inventory_report', {
+      hostVersion: this.#options.hostVersion,
+      supportedProtocolVersions: [KINEMA_HOST_PROTOCOL_VERSION],
+      report,
+    });
+  }
+
   async #exchange(kind: KinemaHostEnvelope['kind'], payload: KinemaHostEnvelope['payload']): Promise<KinemaHostExchangeResult> {
     const credential = await this.#options.credentials.getCredential();
     if (!credential) return { outcome: 'disabled', reason: 'credential_missing', nextDelayMs: null };
@@ -119,6 +128,9 @@ export class KinemaOutboundHostClient {
     let envelope = state.pending;
     if (envelope !== null && envelope.kind !== kind) {
       return { outcome: 'failed_closed', reason: 'different_request_already_pending', nextDelayMs: null };
+    }
+    if (envelope !== null && JSON.stringify(envelope.payload) !== JSON.stringify(payload)) {
+      return { outcome: 'failed_closed', reason: 'pending_request_payload_mismatch', nextDelayMs: null };
     }
     if (envelope === null) {
       envelope = {
