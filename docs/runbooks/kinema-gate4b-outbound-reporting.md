@@ -4,9 +4,9 @@ Repository contract only. Merging this code does not authorize a Gate 4B run, en
 
 ## One-shot contract
 
-The foreground runner performs exactly one control poll and, only when the Hub returns `idle`, one bounded inventory collection and report. It has no scheduler, service registration, inbound listener, background loop, write capability, or default retry loop. A single replay is permitted only for an ambiguous pending report and reuses the exact persisted envelope, request ID, sequence, timestamp, and body.
+The foreground runner performs exactly one control poll and, only when the Hub returns `idle`, one bounded inventory collection and report. It has no scheduler, service registration, inbound listener, background loop, write capability, or automatic retry. An ambiguous pending report remains in the disposable journal and the pass stops fail-closed. The domain contract supports one explicitly requested replay for isolated tests or a separately approved caller; that replay reuses the exact persisted envelope, request ID, sequence, timestamp, and body, and never retries again.
 
-The report uses Gate 4A's canonical 4 KiB contract. It contains root/inventory/report SHA-256 values and change counts/hashes, never raw file bytes, relative paths, `rootNonce`, local absolute paths, or credentials. The bounded JSON result likewise declares `rawContentLogged: false` and `secretsLogged: false`.
+The report uses Gate 4A's canonical 4 KiB contract. It contains root/inventory/report SHA-256 values and change counts/hashes, never raw file bytes, relative paths, `rootNonce`, local absolute paths, or credentials. The bounded JSON result includes capped duration, deterministic added/modified/removed/unchanged counts, bounded receipt-validation status, `writesAttempted: 0`, `rawContentLogged: false`, and `secretsLogged: false`.
 
 ## Authentication and transport
 

@@ -136,7 +136,6 @@ async function runGate4BOutboundReport(input: Gate4BOutboundArguments): Promise<
       collectEvidence: () => collectGate4BInventory(input),
       client,
       state,
-      recoverPendingOnce: true,
     });
     output = JSON.stringify(summary);
     if (Buffer.byteLength(output, 'utf8') > MAX_SUMMARY_BYTES) throw new Error('Gate 4B summary exceeds its output limit');
