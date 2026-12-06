@@ -103,6 +103,23 @@ describe('KINEMA read-only adapter against disposable fixtures', () => {
     await expect(adapter.readFile('pilot/linked/secret.md')).rejects.toThrow('link or reparse boundary');
   });
 
+  it('rejects a junction in the configured root chain before sentinel access', async () => {
+    const container = mkdtempSync(join(tmpdir(), 'kinema-root-chain-'));
+    const target = mkdtempSync(join(tmpdir(), 'kinema-root-target-'));
+    roots.push(container, target);
+    const actualRoot = join(target, 'root');
+    mkdirSync(actualRoot);
+    writeFileSync(join(actualRoot, KINEMA_ROOT_IDENTITY_FILE), identityBytes);
+    const linkedParent = join(container, 'linked-parent');
+    try {
+      symlinkSync(target, linkedParent, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      return;
+    }
+    const adapter = new KinemaReadOnlyAdapter({ rootPath: join(linkedParent, 'root'), expectedRootIdentity: identitySha });
+    await expect(adapter.verifyRoot()).rejects.toThrow('root chain contains a link or reparse boundary');
+  });
+
   it('rejects a hard-linked file that could alias data outside the root', async () => {
     const root = fixtureRoot();
     const outside = mkdtempSync(join(tmpdir(), 'kinema-hardlink-'));
@@ -128,6 +145,49 @@ describe('KINEMA read-only adapter against disposable fixtures', () => {
 
     const missing = join(root, 'missing');
     await expect(new KinemaReadOnlyAdapter({ rootPath: missing, expectedRootIdentity: identitySha }).verifyRoot()).rejects.toThrow();
+  });
+
+  it('supports only injected exact pilot prefixes and permits the approved four-segment geometry', async () => {
+    const root = fixtureRoot();
+    const prefix = 'COSMIC_THRONES_CREATIVE_SOURCE_PACKAGE_v001/07_VISUAL_REFERENCE';
+    writeAt(root, `${prefix}/characters/reference.png`, 'png');
+    const adapter = new KinemaReadOnlyAdapter({
+      rootPath: root,
+      expectedRootIdentity: identitySha,
+      approvedReadPrefixes: [prefix],
+    });
+
+    const result = await adapter.discoverFiles({
+      prefix,
+      maxEntries: 2,
+      maxFiles: 1,
+      maxDepth: 4,
+      maxPathSegments: 4,
+      maxTotalBytes: 3,
+    });
+    expect(result.entriesVisited).toBe(2);
+    expect(result.entries).toEqual([expect.objectContaining({ relativePath: `${prefix}/characters/reference.png` })]);
+    await expect(adapter.readFile('pilot/story.md')).rejects.toThrow('outside the allowlist');
+  });
+
+  it('fails closed on pilot entry, path-segment, collision, and overlap policy violations', async () => {
+    const root = fixtureRoot();
+    const prefix = 'COSMIC_THRONES_CREATIVE_SOURCE_PACKAGE_v001/07_VISUAL_REFERENCE';
+    writeAt(root, `${prefix}/characters/reference.png`, 'png');
+    const adapter = new KinemaReadOnlyAdapter({ rootPath: root, expectedRootIdentity: identitySha, approvedReadPrefixes: [prefix] });
+
+    await expect(adapter.discoverFiles({ prefix, maxEntries: 1 })).rejects.toThrow('entry limit');
+    await expect(adapter.discoverFiles({ prefix, maxPathSegments: 3 })).rejects.toThrow('path-segment limit');
+    expect(() => new KinemaReadOnlyAdapter({
+      rootPath: root,
+      expectedRootIdentity: identitySha,
+      approvedReadPrefixes: [prefix, prefix.toLocaleLowerCase('en-US')],
+    })).toThrow('collide');
+    expect(() => new KinemaReadOnlyAdapter({
+      rootPath: root,
+      expectedRootIdentity: identitySha,
+      approvedReadPrefixes: [prefix, `${prefix}/characters`],
+    })).toThrow('overlap');
   });
 
   it('contains no process-launch or filesystem-write implementation', () => {

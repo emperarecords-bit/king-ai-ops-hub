@@ -1,12 +1,12 @@
 import { constants } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import {
   KINEMA_BRIDGE_ID,
+  KINEMA_READ_PREFIXES,
   KINEMA_WORKSPACE_KEY,
   canonicalizeKinemaRelativePath,
-  isKinemaReadPath,
 } from './bridge-contract';
 
 export const KINEMA_ROOT_IDENTITY_FILE = 'KINEMA_ROOT_IDENTITY.json' as const;
@@ -42,6 +42,7 @@ export interface KinemaDiscoveryEvidence {
   readonly rootIdentity: string;
   readonly prefix: string;
   readonly entries: readonly KinemaDiscoveryEntry[];
+  readonly entriesVisited: number;
   readonly totalBytes: number;
   readonly inventorySha256: string;
 }
@@ -64,12 +65,16 @@ export class KinemaReadOnlyAdapter {
   readonly #rootPath: string;
   readonly #expectedRootIdentity: string;
   readonly #maxReadBytes: number;
+  readonly #approvedReadPrefixes: readonly string[];
+  readonly #expectedRootNonceLength: number | undefined;
   readonly #testingHooks: KinemaReadOnlyTestingHooks | undefined;
 
   constructor(options: {
     readonly rootPath: string;
     readonly expectedRootIdentity: string;
     readonly maxReadBytes?: number;
+    readonly approvedReadPrefixes?: readonly string[];
+    readonly expectedRootNonceLength?: number;
     readonly testingHooks?: KinemaReadOnlyTestingHooks;
   }) {
     if (options.rootPath.trim().length === 0 || !isAbsolute(options.rootPath)) throw new Error('KINEMA root must be an absolute local path');
@@ -82,20 +87,27 @@ export class KinemaReadOnlyAdapter {
     this.#rootPath = options.rootPath;
     this.#expectedRootIdentity = options.expectedRootIdentity;
     this.#maxReadBytes = maxReadBytes;
+    this.#approvedReadPrefixes = normalizeApprovedReadPrefixes(options.approvedReadPrefixes);
+    if (options.expectedRootNonceLength !== undefined && (!Number.isSafeInteger(options.expectedRootNonceLength) || options.expectedRootNonceLength < 32 || options.expectedRootNonceLength > 128)) {
+      throw new Error('KINEMA expected root nonce length is invalid');
+    }
+    this.#expectedRootNonceLength = options.expectedRootNonceLength;
     this.#testingHooks = options.testingHooks;
   }
 
   async verifyRoot(): Promise<KinemaRootEvidence> {
     const root = await inspectRoot(this.#rootPath);
-    return verifyRootAt(root.realPath, this.#expectedRootIdentity);
+    return verifyRootAt(root.realPath, this.#expectedRootIdentity, this.#expectedRootNonceLength);
   }
 
   async readFile(relativePath: unknown): Promise<KinemaReadEvidence> {
     const canonical = canonicalizeKinemaRelativePath(relativePath);
-    if (!canonical.allowed || !isKinemaReadPath(canonical.normalizedPath)) throw new Error('KINEMA read path is outside the allowlist');
+    if (!canonical.allowed || !isApprovedReadPath(canonical.normalizedPath, this.#approvedReadPrefixes)) {
+      throw new Error('KINEMA read path is outside the allowlist');
+    }
 
     const root = await inspectRoot(this.#rootPath);
-    await verifyRootAt(root.realPath, this.#expectedRootIdentity);
+    await verifyRootAt(root.realPath, this.#expectedRootIdentity, this.#expectedRootNonceLength);
     const components = canonical.normalizedPath.split('/');
     let current = root.realPath;
     for (const component of components) {
@@ -111,7 +123,7 @@ export class KinemaReadOnlyAdapter {
     });
     const rootAfterRead = await inspectRoot(this.#rootPath);
     if (rootAfterRead.realPath !== root.realPath) throw new Error('KINEMA root changed while the source was being read');
-    await verifyRootAt(root.realPath, this.#expectedRootIdentity);
+    await verifyRootAt(root.realPath, this.#expectedRootIdentity, this.#expectedRootNonceLength);
     return {
       relativePath: canonical.normalizedPath,
       rootIdentity: this.#expectedRootIdentity,
@@ -125,24 +137,31 @@ export class KinemaReadOnlyAdapter {
     readonly prefix: unknown;
     readonly maxFiles?: number;
     readonly maxDepth?: number;
+    readonly maxEntries?: number;
+    readonly maxPathSegments?: number;
     readonly maxTotalBytes?: number;
   }): Promise<KinemaDiscoveryEvidence> {
-    const prefix = canonicalDiscoveryPrefix(input.prefix);
+    const prefix = canonicalDiscoveryPrefix(input.prefix, this.#approvedReadPrefixes);
     const maxFiles = boundedInteger(input.maxFiles ?? KINEMA_MAX_DISCOVERY_FILES, 1, KINEMA_MAX_DISCOVERY_FILES, 'discovery file limit');
     const maxDepth = boundedInteger(input.maxDepth ?? KINEMA_MAX_DISCOVERY_DEPTH, 0, KINEMA_MAX_DISCOVERY_DEPTH, 'discovery depth limit');
+    const maxEntries = boundedInteger(input.maxEntries ?? KINEMA_MAX_DISCOVERY_ENTRIES, 1, KINEMA_MAX_DISCOVERY_ENTRIES, 'discovery entry limit');
+    const maxPathSegments = boundedInteger(input.maxPathSegments ?? 16, 1, 16, 'discovery path-segment limit');
     const maxTotalBytes = boundedInteger(input.maxTotalBytes ?? KINEMA_MAX_READ_BYTES, 1, KINEMA_MAX_READ_BYTES, 'discovery byte limit');
 
     const root = await inspectRoot(this.#rootPath);
-    await verifyRootAt(root.realPath, this.#expectedRootIdentity);
+    await verifyRootAt(root.realPath, this.#expectedRootIdentity, this.#expectedRootNonceLength);
     const directory = await resolveNoLinkDirectory(root.realPath, prefix);
     const entries: KinemaDiscoveryEntry[] = [];
     const state = { visitedEntries: 0, totalBytes: 0 };
     await scanDirectory({
       rootRealPath: root.realPath,
+      approvedReadPrefixes: this.#approvedReadPrefixes,
       directoryRealPath: directory,
       relativeDirectory: prefix,
       depth: 0,
       maxDepth,
+      maxEntries,
+      maxPathSegments,
       maxFiles,
       maxTotalBytes,
       maxReadBytes: this.#maxReadBytes,
@@ -153,12 +172,13 @@ export class KinemaReadOnlyAdapter {
 
     const rootAfterScan = await inspectRoot(this.#rootPath);
     if (rootAfterScan.realPath !== root.realPath) throw new Error('KINEMA root changed during discovery');
-    await verifyRootAt(root.realPath, this.#expectedRootIdentity);
-    const inventory = canonicalizeKinemaInventory(entries);
+    await verifyRootAt(root.realPath, this.#expectedRootIdentity, this.#expectedRootNonceLength);
+    const inventory = canonicalizeKinemaInventory(entries, this.#approvedReadPrefixes);
     return {
       rootIdentity: this.#expectedRootIdentity,
       prefix,
       entries: inventory.entries,
+      entriesVisited: state.visitedEntries,
       totalBytes: state.totalBytes,
       inventorySha256: inventory.inventorySha256,
     };
@@ -218,15 +238,21 @@ export class KinemaReadOnlyAdapter {
   }
 }
 
-export function canonicalizeKinemaInventory(input: readonly KinemaDiscoveryEntry[]): {
+export function canonicalizeKinemaInventory(
+  input: readonly KinemaDiscoveryEntry[],
+  approvedReadPrefixes?: readonly string[],
+): {
   readonly entries: readonly KinemaDiscoveryEntry[];
   readonly inventorySha256: string;
 } {
+  const prefixes = normalizeApprovedReadPrefixes(approvedReadPrefixes);
   const collisionKeys = new Set<string>();
   const entries = [...input].sort((a, b) => a.relativePath.localeCompare(b.relativePath, 'en-US'));
   for (const entry of entries) {
     const path = canonicalizeKinemaRelativePath(entry.relativePath);
-    if (!path.allowed || !isKinemaReadPath(path.normalizedPath)) throw new Error('inventory contains a path outside the read allowlist');
+    if (!path.allowed || !isApprovedReadPath(path.normalizedPath, prefixes)) {
+      throw new Error('inventory contains a path outside the read allowlist');
+    }
     if (!Number.isSafeInteger(entry.sizeBytes) || entry.sizeBytes < 0) throw new Error('inventory contains an invalid size');
     if (!SHA256.test(entry.sha256)) throw new Error('inventory contains an invalid SHA-256');
     if (collisionKeys.has(path.collisionKey)) throw new Error('inventory contains a case-fold collision');
@@ -235,19 +261,34 @@ export function canonicalizeKinemaInventory(input: readonly KinemaDiscoveryEntry
   return { entries, inventorySha256: sha256(Buffer.from(JSON.stringify(entries), 'utf8')) };
 }
 
-async function verifyRootAt(rootRealPath: string, expectedRootIdentity: string): Promise<KinemaRootEvidence> {
+async function verifyRootAt(rootRealPath: string, expectedRootIdentity: string, expectedRootNonceLength?: number): Promise<KinemaRootEvidence> {
   const identityPath = join(rootRealPath, KINEMA_ROOT_IDENTITY_FILE);
   const identity = await readStableRegularFile(identityPath, 64 * 1024);
-  const parsed = parseRootIdentity(identity.bytes);
+  const parsed = parseRootIdentity(identity.bytes, expectedRootNonceLength);
   const rootIdentity = sha256(identity.bytes);
   if (rootIdentity !== expectedRootIdentity) throw new Error('KINEMA root identity mismatch');
   return { ...parsed, rootIdentity };
 }
 
 async function inspectRoot(rootPath: string): Promise<{ readonly realPath: string }> {
-  const root = await lstat(rootPath);
+  const absoluteRoot = resolve(rootPath);
+  await rejectLinkPathComponents(absoluteRoot);
+  const root = await lstat(absoluteRoot);
   if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('KINEMA root is unavailable or is a link/reparse boundary');
-  return { realPath: await realpath(rootPath) };
+  return { realPath: await realpath(absoluteRoot) };
+}
+
+async function rejectLinkPathComponents(absolutePath: string): Promise<void> {
+  const parsed = parse(absolutePath);
+  let current = parsed.root;
+  const root = await lstat(current);
+  if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('KINEMA root chain contains a link or reparse boundary');
+  const remainder = absolutePath.slice(parsed.root.length);
+  for (const component of remainder.split(sep).filter(Boolean)) {
+    current = join(current, component);
+    const entry = await lstat(current);
+    if (entry.isSymbolicLink()) throw new Error('KINEMA root chain contains a link or reparse boundary');
+  }
 }
 
 async function resolveNoLinkDirectory(rootRealPath: string, relativePath: string): Promise<string> {
@@ -264,10 +305,13 @@ async function resolveNoLinkDirectory(rootRealPath: string, relativePath: string
 
 async function scanDirectory(options: {
   readonly rootRealPath: string;
+  readonly approvedReadPrefixes: readonly string[];
   readonly directoryRealPath: string;
   readonly relativeDirectory: string;
   readonly depth: number;
   readonly maxDepth: number;
+  readonly maxEntries: number;
+  readonly maxPathSegments: number;
   readonly maxFiles: number;
   readonly maxTotalBytes: number;
   readonly maxReadBytes: number;
@@ -283,14 +327,19 @@ async function scanDirectory(options: {
   const localCollisionKeys = new Set<string>();
   for (const child of children) {
     options.state.visitedEntries += 1;
-    if (options.state.visitedEntries > KINEMA_MAX_DISCOVERY_ENTRIES) throw new Error('KINEMA discovery entry limit exceeded');
+    if (options.state.visitedEntries > options.maxEntries) throw new Error('KINEMA discovery entry limit exceeded');
     const collisionKey = child.name.toLocaleLowerCase('en-US');
     if (localCollisionKeys.has(collisionKey)) throw new Error('KINEMA discovery found a case-fold collision');
     localCollisionKeys.add(collisionKey);
 
     const relativePath = `${options.relativeDirectory}/${child.name}`;
     const canonical = canonicalizeKinemaRelativePath(relativePath);
-    if (!canonical.allowed || !isKinemaReadPath(canonical.normalizedPath)) throw new Error('KINEMA discovery encountered an unsafe path');
+    if (!canonical.allowed || !isApprovedReadPath(canonical.normalizedPath, options.approvedReadPrefixes)) {
+      throw new Error('KINEMA discovery encountered an unsafe path');
+    }
+    if (canonical.normalizedPath.split('/').length > options.maxPathSegments) {
+      throw new Error('KINEMA discovery path-segment limit exceeded');
+    }
     const absolutePath = join(options.directoryRealPath, child.name);
     const entry = await lstat(absolutePath);
     if (entry.isSymbolicLink()) throw new Error('KINEMA discovery encountered a link or reparse boundary');
@@ -344,7 +393,7 @@ async function readStableRegularFile(path: string, maxBytes: number, afterStat?:
   }
 }
 
-function parseRootIdentity(bytes: Buffer): { readonly bridgeId: typeof KINEMA_BRIDGE_ID; readonly workspaceKey: typeof KINEMA_WORKSPACE_KEY } {
+function parseRootIdentity(bytes: Buffer, expectedRootNonceLength?: number): { readonly bridgeId: typeof KINEMA_BRIDGE_ID; readonly workspaceKey: typeof KINEMA_WORKSPACE_KEY } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(bytes.toString('utf8'));
@@ -359,6 +408,9 @@ function parseRootIdentity(bytes: Buffer): { readonly bridgeId: typeof KINEMA_BR
   if (typeof value.rootNonce !== 'string' || !/^[0-9a-f]{32,128}$/.test(value.rootNonce)) {
     throw new Error('KINEMA root identity nonce is invalid');
   }
+  if (expectedRootNonceLength !== undefined && value.rootNonce.length !== expectedRootNonceLength) {
+    throw new Error('KINEMA root identity nonce length does not match the approved pilot contract');
+  }
   if (Object.keys(value).sort().join(',') !== 'bridgeId,rootNonce,schemaVersion,workspaceKey') {
     throw new Error('KINEMA root identity document contains unexpected fields');
   }
@@ -370,12 +422,34 @@ function isContained(root: string, candidate: string): boolean {
   return rel.length > 0 && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-function canonicalDiscoveryPrefix(input: unknown): string {
+function canonicalDiscoveryPrefix(input: unknown, approvedReadPrefixes: readonly string[]): string {
   const path = canonicalizeKinemaRelativePath(input);
   if (!path.allowed) throw new Error('KINEMA discovery prefix is invalid');
-  const allowed = ['pilot', 'assets', 'reports', 'output', 'jobs/completed'];
-  if (!allowed.includes(path.normalizedPath)) throw new Error('KINEMA discovery prefix is outside the allowlist');
+  if (!approvedReadPrefixes.includes(path.normalizedPath)) throw new Error('KINEMA discovery prefix is outside the allowlist');
   return path.normalizedPath;
+}
+
+function normalizeApprovedReadPrefixes(input?: readonly string[]): readonly string[] {
+  const candidates = input ?? KINEMA_READ_PREFIXES.map((prefix) => prefix.slice(0, -1));
+  if (candidates.length === 0 || candidates.length > 16) throw new Error('KINEMA approved read-prefix list is invalid');
+  const normalized: string[] = [];
+  const collisionKeys = new Set<string>();
+  for (const candidate of candidates) {
+    const path = canonicalizeKinemaRelativePath(candidate);
+    if (!path.allowed) throw new Error('KINEMA approved read prefix is invalid');
+    const collisionKey = path.collisionKey;
+    if (collisionKeys.has(collisionKey)) throw new Error('KINEMA approved read prefixes collide');
+    if (normalized.some((prefix) => path.normalizedPath.startsWith(`${prefix}/`) || prefix.startsWith(`${path.normalizedPath}/`))) {
+      throw new Error('KINEMA approved read prefixes overlap');
+    }
+    collisionKeys.add(collisionKey);
+    normalized.push(path.normalizedPath);
+  }
+  return normalized.sort((a, b) => a.localeCompare(b, 'en-US'));
+}
+
+function isApprovedReadPath(relativePath: string, approvedReadPrefixes: readonly string[]): boolean {
+  return approvedReadPrefixes.some((prefix) => relativePath.startsWith(`${prefix}/`));
 }
 
 function boundedInteger(value: number, min: number, max: number, label: string): number {
