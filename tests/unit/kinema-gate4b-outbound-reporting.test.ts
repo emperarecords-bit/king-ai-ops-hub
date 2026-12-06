@@ -43,14 +43,17 @@ const CONTRACT_SHA = 'b'.repeat(64);
 const disposableRoots: string[] = [];
 
 function evidence(contentSha256 = 'c'.repeat(64)): readonly KinemaDiscoveryEvidence[] {
-  const entries = [{ relativePath: 'pilot/source.md', sizeBytes: 6, sha256: contentSha256 }];
+  return evidenceFromEntries([{ relativePath: 'pilot/source.md', sizeBytes: 6, sha256: contentSha256 }]);
+}
+
+function evidenceFromEntries(entries: readonly { readonly relativePath: string; readonly sizeBytes: number; readonly sha256: string }[]): readonly KinemaDiscoveryEvidence[] {
   const canonical = canonicalizeKinemaInventory(entries, ['pilot']);
   return [{
     rootIdentity: IDENTITY,
     prefix: 'pilot',
     entries: canonical.entries,
-    entriesVisited: 1,
-    totalBytes: 6,
+    entriesVisited: entries.length,
+    totalBytes: entries.reduce((sum, entry) => sum + entry.sizeBytes, 0),
     inventorySha256: canonical.inventorySha256,
   }];
 }
@@ -147,21 +150,66 @@ describe('KINEMA Gate 4B outbound inventory reporting', () => {
       body: request.body,
     }));
     const state = new InMemoryKinemaHostStateStore();
+    const times = [1_000, 1_250];
     const summary = await runKinemaInventoryOutboundOnce({
       confirmed: true,
       previous: null,
       collectEvidence: async () => evidence(),
       client: client(transport, state),
       state,
+      nowMs: () => times.shift()!,
     });
 
-    expect(summary).toMatchObject({ result: 'reported', controlSequence: 1, reportingSequence: 2, requestsAttempted: 2 });
+    expect(summary).toMatchObject({
+      result: 'reported',
+      durationMs: 250,
+      controlSequence: 1,
+      reportingSequence: 2,
+      added: 1,
+      modified: 0,
+      removed: 0,
+      unchanged: 0,
+      receiptValidated: true,
+      receiptStatus: 'validated',
+      requestsAttempted: 2,
+      writesAttempted: 0,
+      rawContentLogged: false,
+      secretsLogged: false,
+    });
     expect(summary.reportSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(summary)).not.toContain(SECRET);
     const reportEnvelope = JSON.parse(Buffer.from(transport.requests[1]!.body).toString('utf8')) as KinemaHostEnvelope;
     expect(reportEnvelope.kind).toBe('inventory_report');
     expect(transport.requests[1]!.body.byteLength).toBeLessThan(64 * 1024);
     expect(hub.store.audit.at(-1)).toMatchObject({ sequenceOutcome: 'accepted', disposition: 'idle' });
+  });
+
+  it('copies deterministic added, modified, removed, and unchanged counts into the bounded summary', async () => {
+    const previousEvidence = evidenceFromEntries([
+      { relativePath: 'pilot/unchanged.md', sizeBytes: 4, sha256: '1'.repeat(64) },
+      { relativePath: 'pilot/modified.md', sizeBytes: 5, sha256: '2'.repeat(64) },
+      { relativePath: 'pilot/removed.md', sizeBytes: 6, sha256: '3'.repeat(64) },
+    ]);
+    const currentEvidence = evidenceFromEntries([
+      { relativePath: 'pilot/unchanged.md', sizeBytes: 4, sha256: '1'.repeat(64) },
+      { relativePath: 'pilot/modified.md', sizeBytes: 7, sha256: '4'.repeat(64) },
+      { relativePath: 'pilot/added.md', sizeBytes: 8, sha256: '5'.repeat(64) },
+    ]);
+    const hub = receiver();
+    const transport = new MockTransport((request) => hub.receiver.receive({
+      authorization: request.headers.authorization ?? null,
+      body: request.body,
+    }));
+    const state = new InMemoryKinemaHostStateStore();
+    const summary = await runKinemaInventoryOutboundOnce({
+      confirmed: true,
+      previous: createKinemaInventorySnapshot(previousEvidence),
+      collectEvidence: async () => currentEvidence,
+      client: client(transport, state),
+      state,
+    });
+
+    expect(summary).toMatchObject({ added: 1, modified: 1, removed: 1, unchanged: 1, receiptValidated: true });
   });
 
   it.each([
@@ -183,9 +231,88 @@ describe('KINEMA Gate 4B outbound inventory reporting', () => {
       state,
       recoverPendingOnce: true,
     });
-    expect(summary).toMatchObject({ result, reason, reportingSequence: null, requestsAttempted: 1, backgroundLoopsStarted: 0 });
+    expect(summary).toMatchObject({
+      result,
+      reason,
+      reportingSequence: null,
+      added: 0,
+      modified: 0,
+      removed: 0,
+      unchanged: 0,
+      receiptValidated: true,
+      receiptStatus: 'validated',
+      requestsAttempted: 1,
+      writesAttempted: 0,
+      backgroundLoopsStarted: 0,
+    });
     expect(collections).toBe(0);
     expect(transport.requests).toHaveLength(1);
+  });
+
+  it('stops after an ambiguous report with zero automatic replay by default', async () => {
+    const hub = receiver();
+    let appliedReport = false;
+    const transport = new MockTransport(async (request) => {
+      const response = await hub.receiver.receive({ authorization: request.headers.authorization ?? null, body: request.body });
+      const envelope = JSON.parse(Buffer.from(request.body).toString('utf8')) as KinemaHostEnvelope;
+      if (envelope.kind === 'inventory_report' && !appliedReport) {
+        appliedReport = true;
+        throw new Error('synthetic lost response after acceptance');
+      }
+      return response;
+    });
+    const state = new InMemoryKinemaHostStateStore();
+    const summary = await runKinemaInventoryOutboundOnce({
+      confirmed: true,
+      previous: null,
+      collectEvidence: async () => evidence(),
+      client: client(transport, state),
+      state,
+    });
+
+    expect(summary).toMatchObject({
+      result: 'blocked',
+      reason: 'network_error',
+      reportingSequence: 1,
+      receiptValidated: false,
+      receiptStatus: 'not_received',
+      replayedPendingEnvelope: false,
+      requestsAttempted: 2,
+      writesAttempted: 0,
+    });
+    expect(transport.requests).toHaveLength(2);
+    expect(await state.load()).toMatchObject({ lastAcceptedSequence: 1, pending: { sequence: 2 } });
+  });
+
+  it('marks a malformed report receipt rejected without retrying or leaking response content', async () => {
+    const hub = receiver();
+    let requests = 0;
+    const transport = new MockTransport(async (request) => {
+      requests += 1;
+      if (requests === 1) {
+        return hub.receiver.receive({ authorization: request.headers.authorization ?? null, body: request.body });
+      }
+      return { status: 200, body: Buffer.from('{"unexpected":true}\n', 'utf8') };
+    });
+    const state = new InMemoryKinemaHostStateStore();
+    const summary = await runKinemaInventoryOutboundOnce({
+      confirmed: true,
+      previous: null,
+      collectEvidence: async () => evidence(),
+      client: client(transport, state),
+      state,
+    });
+
+    expect(summary).toMatchObject({
+      result: 'blocked',
+      reason: 'invalid_hub_response_malformed',
+      receiptValidated: false,
+      receiptStatus: 'rejected',
+      requestsAttempted: 2,
+      writesAttempted: 0,
+    });
+    expect(JSON.stringify(summary)).not.toContain('unexpected');
+    expect(transport.requests).toHaveLength(2);
   });
 
   it('replays one ambiguous pending report byte-for-byte without double-advancing sequence', async () => {
@@ -371,6 +498,8 @@ describe('KINEMA Gate 4B outbound inventory reporting', () => {
     expect(sources).not.toMatch(/New-Service|Register-ScheduledTask|Start-Job|Start-Process|Set-Acl|icacls/i);
     expect(sources).not.toMatch(/console\.(?:log|error)|authorization[^\r\n]*(?:stdout|stderr)/i);
     expect(sources).not.toMatch(/"enabled"\s*:\s*true|pollingEnabled.*true|reportingEnabled.*true/);
+    const foregroundRunner = readFileSync(join(process.cwd(), 'scripts/kinema/gate4b-outbound-report.ts'), 'utf8');
+    expect(foregroundRunner).not.toContain('recoverPendingOnce: true');
   });
 });
 
