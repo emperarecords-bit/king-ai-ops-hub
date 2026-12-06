@@ -1,6 +1,10 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 
 import { KINEMA_BRIDGE_ID, KINEMA_WORKSPACE_KEY } from './bridge-contract';
+import {
+  parseKinemaInventoryChangeReport,
+  type KinemaInventoryChangeReport,
+} from './inventory-reporting';
 
 export const KINEMA_HOST_PROTOCOL_VERSION = 1 as const;
 export const KINEMA_HOST_MAX_REQUEST_BYTES = 64 * 1024;
@@ -25,7 +29,7 @@ export const KINEMA_HOST_CAPABILITIES_OFF = {
   launchBlender: false,
 } as const;
 
-export type KinemaHostRequestKind = 'poll' | 'audit_batch';
+export type KinemaHostRequestKind = 'poll' | 'audit_batch' | 'inventory_report';
 export type KinemaHostDisposition = 'idle' | 'pause' | 'stop' | 'upgrade_required';
 export type KinemaHostAuditEventType =
   | 'host.started'
@@ -72,6 +76,12 @@ export interface KinemaHostAuditBatchPayload {
   readonly events: readonly KinemaHostAuditEvent[];
 }
 
+export interface KinemaHostInventoryReportPayload {
+  readonly hostVersion: string;
+  readonly supportedProtocolVersions: readonly [typeof KINEMA_HOST_PROTOCOL_VERSION];
+  readonly report: KinemaInventoryChangeReport;
+}
+
 export interface KinemaHostEnvelopeBase {
   readonly protocolVersion: typeof KINEMA_HOST_PROTOCOL_VERSION;
   readonly bridgeId: typeof KINEMA_BRIDGE_ID;
@@ -85,7 +95,8 @@ export interface KinemaHostEnvelopeBase {
 
 export type KinemaHostEnvelope =
   | (KinemaHostEnvelopeBase & { readonly kind: 'poll'; readonly payload: KinemaHostPollPayload })
-  | (KinemaHostEnvelopeBase & { readonly kind: 'audit_batch'; readonly payload: KinemaHostAuditBatchPayload });
+  | (KinemaHostEnvelopeBase & { readonly kind: 'audit_batch'; readonly payload: KinemaHostAuditBatchPayload })
+  | (KinemaHostEnvelopeBase & { readonly kind: 'inventory_report'; readonly payload: KinemaHostInventoryReportPayload });
 
 export interface KinemaHubResponse {
   readonly protocolVersion: typeof KINEMA_HOST_PROTOCOL_VERSION;
@@ -273,6 +284,11 @@ function parseEnvelope(value: unknown): KinemaParseDecision<KinemaHostEnvelope> 
     if (!payload.ok) return payload;
     return { ok: true, value: { ...canonicalEnvelopeBase(value), kind: 'audit_batch', payload: payload.value } };
   }
+  if (value.kind === 'inventory_report') {
+    const payload = parseInventoryReportPayload(value.payload);
+    if (!payload.ok) return payload;
+    return { ok: true, value: { ...canonicalEnvelopeBase(value), kind: 'inventory_report', payload: payload.value } };
+  }
   return malformed('request kind is invalid');
 }
 
@@ -320,6 +336,25 @@ function parseAuditPayload(value: unknown): KinemaParseDecision<KinemaHostAuditB
     events.push(event.value);
   }
   return { ok: true, value: { hostVersion: value.hostVersion, supportedProtocolVersions: [1], events } };
+}
+
+function parseInventoryReportPayload(value: unknown): KinemaParseDecision<KinemaHostInventoryReportPayload> {
+  if (!isPlainObject(value) || !hasExactKeys(value, ['hostVersion', 'supportedProtocolVersions', 'report'])) {
+    return malformed('inventory report payload contains missing or unknown fields');
+  }
+  if (!isSemver(value.hostVersion) || !isOnlyProtocolV1(value.supportedProtocolVersions)) {
+    return malformed('inventory report payload field is invalid');
+  }
+  const report = parseKinemaInventoryChangeReport(Buffer.from(canonicalJson(value.report), 'utf8'));
+  if (!report.ok) return malformed(`inventory report is ${report.code}`);
+  return {
+    ok: true,
+    value: {
+      hostVersion: value.hostVersion,
+      supportedProtocolVersions: [KINEMA_HOST_PROTOCOL_VERSION],
+      report: report.value,
+    },
+  };
 }
 
 function parseAuditEvent(value: unknown): KinemaParseDecision<KinemaHostAuditEvent> {
