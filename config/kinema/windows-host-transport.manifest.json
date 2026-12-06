@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "protocolVersion": 1,
+  "bridgeId": "kinema-local-v1",
+  "workspaceKey": "cosmic-core",
+  "mode": "repository-contract-only",
+  "enabled": false,
+  "hubReceiverRegistered": false,
+  "hostServiceRegistered": false,
+  "transport": {
+    "direction": "outbound-only",
+    "scheme": "https",
+    "endpointPath": "/api/kinema/v1/host",
+    "pollingEnabled": false,
+    "reportingEnabled": false,
+    "inboundListenerCount": 0,
+    "requestTimeoutMs": 15000,
+    "maximumRequestBytes": 65536,
+    "maximumResponseBytes": 32768
+  },
+  "authentication": {
+    "scheme": "Kinema",
+    "dedicatedCredentialRequired": true,
+    "sharedCredentialFallback": false,
+    "credentialProvisioned": false,
+    "hostStorage": "windows-credential-manager-dpapi-service-scope",
+    "hubStorage": "scrypt-hash-and-random-salt-only",
+    "revocationRequired": true,
+    "killSwitchDefault": true,
+    "pauseDefault": true
+  },
+  "serviceIdentity": {
+    "installed": false,
+    "accountType": "dedicated-virtual-service-account-or-gmsa",
+    "localSystemForbidden": true,
+    "interactiveProfileForbidden": true,
+    "interactiveLogonForbidden": true
+  },
+  "capabilities": {
+    "indexSources": false,
+    "observeCompletedJobs": false,
+    "ingestRenderEvidence": false,
+    "stageHandoffs": false,
+    "launchProcesses": false,
+    "launchBlender": false
+  },
+  "update": {
+    "automatic": false,
+    "signedPackageRequired": true,
+    "ownerApprovalRequired": true,
+    "rollbackRequired": true
+  },
+  "standingWork": {
+    "enabled": false,
+    "scheduleId": null
+  }
+}
