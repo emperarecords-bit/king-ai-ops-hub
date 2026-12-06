@@ -32,10 +32,11 @@ Both layers require confirmation: PowerShell requires `-ConfirmDisposableRehears
 3. Creates synthetic sentinel, source, completed-job, report, preview, locked-file, shared-open-file, and junction fixtures only.
 4. Generates a one-hour self-signed loopback certificate entirely in the disposable directory. It writes no certificate store and the random PFX password exists only in process memory/environment for the foreground child.
 5. Applies a deny-write NTFS ACL only to the synthetic `root`, preserving its original SDDL in process memory for teardown. `state` remains separately writable.
-6. Holds one file with read sharing and another with `FileShare.None`, then starts the foreground TypeScript runner.
+6. Holds one file with read sharing, then starts the foreground TypeScript runner. The runner starts a dedicated PowerShell lock holder for the second file, waits for `LOCK_READY`, verifies the holder and reader canonical file identity plus fixture hash, and releases it only with `RELEASE_LOCK`.
 7. Binds HTTPS to `127.0.0.1` on an OS-assigned port; it refuses any non-loopback peer and never creates a firewall rule.
-8. Proves pause, idle-with-zero-capabilities, observer reads/hashes, read-only ACL denial, bounded exclusive-lock failure, junction rejection, exact pending-envelope recovery after simulated response loss, and kill-switch stop.
-9. Closes and verifies the listener, restores the synthetic root ACL, closes file handles, clears the ephemeral TLS password, and deletes the exact disposable root in `finally`.
+8. Proves pause, idle-with-zero-capabilities, observer reads/hashes, read-only ACL denial, a recognized bounded Windows sharing violation followed by a successful post-release read/hash, junction rejection, exact pending-envelope recovery after simulated response loss, and kill-switch stop.
+9. Sends bounded live negative probes through the same loopback HTTPS receiver and requires exact rejection status/codes for malformed JSON, malformed schema, an oversized payload, a stale timestamp, a sequence gap, an out-of-order sequence, and a conflicting replay.
+10. Closes and verifies the listener, releases or terminates the dedicated lock holder, restores the synthetic root ACL, closes file handles, clears the ephemeral TLS password, and deletes the exact disposable root in `finally`.
 
 The only success output is bounded JSON containing the run UUID, hashes, sequence number, and pass/fail labels. It contains no token, authorization header, PFX password, source bytes, or real filesystem path.
 
@@ -43,10 +44,11 @@ The only success output is bounded JSON containing the run UUID, hashes, sequenc
 
 - Receiver address is `127.0.0.1`; external/wildcard binding fails.
 - Pause and kill-switch responses perform no observer work and return no jobs/capabilities.
-- The observer reads the shared-open fixture, but the exclusively locked read fails within two seconds.
+- The observer reads the shared-open fixture. The exclusively locked read fails within two seconds with `EBUSY`, `EPERM`, or the Win32 sharing-violation code; unrelated errors fail the rehearsal. After `RELEASE_LOCK`, the same canonical file must read successfully and match its expected SHA-256.
 - A write probe beneath the synthetic root fails with `EACCES`/`EPERM`.
 - A junction from `root\pilot\junction` to the sibling synthetic escape target is rejected before bytes are read.
 - After the Hub accepts a request and its response is synthetically lost, the append-only state journal retains the exact pending envelope. A new client instance replays it and receives the original receipt without double advancement.
+- Live loopback probes return only the exact expected rejection status/code for malformed JSON/schema, oversized payload, stale timestamp, sequence gap, out-of-order sequence, and conflicting replay.
 - Teardown verifies the loopback port is closed and removes the disposable root.
 - No service, scheduled task, daemon, certificate-store entry, firewall rule, application route, database row, or repository file is created by the rehearsal.
 

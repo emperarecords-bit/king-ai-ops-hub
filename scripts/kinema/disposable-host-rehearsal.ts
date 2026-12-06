@@ -1,14 +1,21 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { constants } from 'node:fs';
 import { lstat, open, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer, request as httpsRequest, type Server } from 'node:https';
 import { createConnection } from 'node:net';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { basename, dirname, isAbsolute, join, resolve, win32 as windowsPath } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
+  KINEMA_HOST_CAPABILITIES_OFF,
   KINEMA_HOST_MAX_REQUEST_BYTES,
+  KINEMA_HOST_PROTOCOL_VERSION,
   hashKinemaCredentialSecret,
+  parseKinemaHostRequest,
+  serializeKinemaMessage,
+  type KinemaHostEnvelope,
 } from '../../src/domain/kinema/host-transport-contract';
 import {
   InMemoryKinemaHostCredentialStore,
@@ -30,6 +37,8 @@ const CONFIRMATION_FLAG = '--confirm-disposable-rehearsal';
 const HOST_VERSION = '1.0.0';
 const FIXTURE_SHOT_ID = 'KC-S01E01-Sc1-01';
 const MAX_TLS_FILE_BYTES = 128 * 1024;
+const LOCK_SIGNAL_TIMEOUT_MS = 5_000;
+const LOCKED_FIXTURE_BYTES = Buffer.from('exclusive-lock-fixture\n', 'utf8');
 
 export interface DisposableRehearsalArguments {
   readonly rehearsalRoot: string;
@@ -127,9 +136,10 @@ export async function runDisposableHostRehearsal(
     const idle = await client(transport).poll();
     requireOutcome(idle, 'accepted', 'capabilities_off');
 
-    const observer = await runReadOnlyObserverChecks(fixtureRoot);
+    const observer = await runReadOnlyObserverChecks(fixtureRoot, env);
 
-    const lostResponse = await client(new DropFirstResponseTransport(transport)).poll();
+    const dropFirstResponse = new DropFirstResponseTransport(transport);
+    const lostResponse = await client(dropFirstResponse).poll();
     requireOutcome(lostResponse, 'retry', 'network_error');
     const pending = await state.load();
     if (pending.pending === null || pending.pending.sequence !== pending.lastAcceptedSequence + 1) {
@@ -146,6 +156,15 @@ export async function runDisposableHostRehearsal(
     store.replaceCredential(credential);
     const stopped = await client(transport).poll();
     requireOutcome(stopped, 'stopped', 'kill_switch');
+    const protocolRejections = await runLiveProtocolRejectionChecks({
+      transport,
+      endpoint: `https://127.0.0.1:${port}${KINEMA_HOST_ENDPOINT_PATH}`,
+      authorization: `Kinema ${credentialId}.${secret}`,
+      credentialId,
+      hostInstanceId,
+      lastAcceptedSequence: (await state.load()).lastAcceptedSequence,
+      acceptedReplayBody: dropFirstResponse.droppedRequestBody,
+    });
     if (store.audit.some((entry) => JSON.stringify(entry).includes(secret))) throw new Error('credential leaked into Hub audit evidence');
 
     return {
@@ -157,6 +176,7 @@ export async function runDisposableHostRehearsal(
       pause: 'passed',
       killSwitch: 'passed',
       pendingEnvelopeRecovery: 'passed',
+      protocolRejections,
       observer,
       finalSequence: (await state.load()).lastAcceptedSequence,
       secretLogged: false,
@@ -167,7 +187,7 @@ export async function runDisposableHostRehearsal(
   }
 }
 
-async function runReadOnlyObserverChecks(fixtureRoot: string): Promise<Record<string, unknown>> {
+async function runReadOnlyObserverChecks(fixtureRoot: string, env: NodeJS.ProcessEnv): Promise<Record<string, unknown>> {
   const identityPath = join(fixtureRoot, KINEMA_ROOT_IDENTITY_FILE);
   const identityBytes = await readFile(identityPath);
   const adapter = new KinemaReadOnlyAdapter({ rootPath: fixtureRoot, expectedRootIdentity: sha256(identityBytes) });
@@ -176,7 +196,22 @@ async function runReadOnlyObserverChecks(fixtureRoot: string): Promise<Record<st
   const shared = await adapter.readFile('pilot/shared.md');
   if (shared.bytes.toString('utf8') !== 'shared-read-fixture\n') throw new Error('read-shared fixture content mismatch');
 
-  await expectBoundedFailure(adapter.readFile('pilot/locked.md'), 2_000, 'locked file read');
+  const lockedPath = await realpath(join(fixtureRoot, 'pilot', 'locked.md'));
+  const lockHolder = await startExclusiveLockHolder(lockedPath, env);
+  try {
+    await expectBoundedFailure(
+      adapter.readFile('pilot/locked.md'),
+      2_000,
+      'locked file read',
+      isExpectedWindowsSharingViolation,
+    );
+  } finally {
+    await lockHolder.release();
+  }
+  const afterRelease = await adapter.readFile('pilot/locked.md');
+  if (!afterRelease.bytes.equals(LOCKED_FIXTURE_BYTES) || afterRelease.sha256 !== sha256(LOCKED_FIXTURE_BYTES)) {
+    throw new Error('locked fixture identity or content changed after release');
+  }
   await expectBoundedFailure(adapter.readFile('pilot/junction/escape.md'), 2_000, 'junction read');
 
   let writeDenied = false;
@@ -199,9 +234,154 @@ async function runReadOnlyObserverChecks(fixtureRoot: string): Promise<Record<st
     observationSha256: observed.observationSha256,
     sharedOpenRead: 'passed',
     exclusiveLockFailure: 'passed',
+    exclusiveLockReleaseRead: 'passed',
     junctionRejection: 'passed',
     ntfsWriteDenial: 'passed',
   };
+}
+
+interface ExclusiveLockHolder {
+  release(): Promise<void>;
+}
+
+async function startExclusiveLockHolder(lockedPath: string, env: NodeJS.ProcessEnv): Promise<ExclusiveLockHolder> {
+  const pwshPath = env.KINEMA_REHEARSAL_PWSH_PATH;
+  if (!pwshPath || !isAbsolute(pwshPath) || basename(pwshPath).toLocaleLowerCase('en-US') !== 'pwsh.exe') {
+    throw new Error('the reviewed PowerShell 7 lock-holder path is unavailable');
+  }
+  const holderScript = join(dirname(fileURLToPath(import.meta.url)), 'hold-disposable-lock.ps1');
+  const scriptEntry = await lstat(holderScript);
+  if (!scriptEntry.isFile() || scriptEntry.isSymbolicLink()) throw new Error('the reviewed lock-holder script is unavailable');
+
+  const holderEnv = { ...env };
+  delete holderEnv.KINEMA_REHEARSAL_PFX_PASSWORD;
+  const child = spawn(pwshPath, ['-NoProfile', '-File', holderScript, '-Target', lockedPath], {
+    env: holderEnv,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  const signals = observeLockHolder(child);
+  try {
+    const ready = await withTimeout(signals.ready, LOCK_SIGNAL_TIMEOUT_MS, 'lock holder readiness');
+    const [tag, encodedIdentity, holderSha256, ...extra] = ready.split('\t');
+    if (tag !== 'LOCK_READY' || !encodedIdentity || !holderSha256 || extra.length > 0 || !/^[0-9a-f]{64}$/.test(holderSha256)) {
+      throw new Error('lock holder emitted an invalid readiness signal');
+    }
+    const holderIdentity = Buffer.from(encodedIdentity, 'base64').toString('utf8');
+    if (canonicalWindowsFileIdentity(holderIdentity) !== canonicalWindowsFileIdentity(lockedPath)) {
+      throw new Error('lock holder and reader resolved different file identities');
+    }
+    if (holderSha256 !== sha256(LOCKED_FIXTURE_BYTES)) throw new Error('lock holder opened unexpected fixture content');
+  } catch (error) {
+    await terminateLockHolder(child, signals.exit);
+    const detail = signals.stderr().trim();
+    if (detail) throw new Error(`lock holder failed before readiness: ${redactLine(detail)}`, { cause: error });
+    throw error;
+  }
+
+  let released = false;
+  return {
+    async release() {
+      if (released) return;
+      const releasedSignal = withTimeout(signals.released, LOCK_SIGNAL_TIMEOUT_MS, 'lock holder release');
+      child.stdin.end('RELEASE_LOCK\n');
+      try {
+        await releasedSignal;
+        const exit = await withTimeout(signals.exit, LOCK_SIGNAL_TIMEOUT_MS, 'lock holder exit');
+        if (exit.code !== 0 || exit.signal !== null) throw new Error('lock holder exited abnormally after release');
+        released = true;
+      } catch (error) {
+        await terminateLockHolder(child, signals.exit);
+        const detail = signals.stderr().trim();
+        if (detail) throw new Error(`lock holder release failed: ${redactLine(detail)}`, { cause: error });
+        throw error;
+      }
+    },
+  };
+}
+
+function observeLockHolder(child: ChildProcessWithoutNullStreams): {
+  readonly ready: Promise<string>;
+  readonly released: Promise<void>;
+  readonly exit: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
+  stderr(): string;
+} {
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk: string) => { stderr = `${stderr}${chunk}`.slice(-4_096); });
+
+  let resolveReady!: (line: string) => void;
+  let rejectReady!: (error: Error) => void;
+  const ready = new Promise<string>((resolvePromise, rejectPromise) => {
+    resolveReady = resolvePromise;
+    rejectReady = rejectPromise;
+  });
+  let resolveReleased!: () => void;
+  let rejectReleased!: (error: Error) => void;
+  const released = new Promise<void>((resolvePromise, rejectPromise) => {
+    resolveReleased = resolvePromise;
+    rejectReleased = rejectPromise;
+  });
+  let readySeen = false;
+  let releasedSeen = false;
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  lines.on('line', (line) => {
+    if (!readySeen) {
+      readySeen = true;
+      resolveReady(line);
+      return;
+    }
+    if (!releasedSeen && line === 'LOCK_RELEASED') {
+      releasedSeen = true;
+      resolveReleased();
+    }
+  });
+
+  const exit = new Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>((resolvePromise) => {
+    child.once('error', (error) => {
+      if (!readySeen) rejectReady(error);
+      if (!releasedSeen) rejectReleased(error);
+    });
+    child.once('exit', (code, signal) => {
+      lines.close();
+      if (!readySeen) rejectReady(new Error('lock holder exited before readiness'));
+      if (!releasedSeen) rejectReleased(new Error('lock holder exited before release confirmation'));
+      resolvePromise({ code, signal });
+    });
+  });
+  return { ready, released, exit, stderr: () => stderr };
+}
+
+async function terminateLockHolder(
+  child: ChildProcessWithoutNullStreams,
+  exit: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>,
+): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try { child.stdin.end('RELEASE_LOCK\n'); } catch { /* best-effort release before termination */ }
+  try {
+    await withTimeout(exit, 1_000, 'lock holder cleanup');
+  } catch {
+    child.kill();
+    try { await withTimeout(exit, 1_000, 'lock holder termination'); } catch { /* caller reports the primary failure */ }
+  }
+}
+
+export function canonicalWindowsFileIdentity(path: string): string {
+  const withoutDevicePrefix = path.startsWith('\\\\?\\UNC\\')
+    ? `\\\\${path.slice(8)}`
+    : path.replace(/^\\\\\?\\/, '');
+  return windowsPath.normalize(withoutDevicePrefix).toLocaleLowerCase('en-US');
+}
+
+export function isExpectedWindowsSharingViolation(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  const value = error as NodeJS.ErrnoException & { readonly win32Code?: unknown };
+  return value.code === 'EBUSY' || value.code === 'EPERM' || value.code === 'ERROR_SHARING_VIOLATION' ||
+    value.errno === 32 || value.win32Code === 32;
+}
+
+function redactLine(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').slice(0, 512);
 }
 
 class LoopbackHttpsTransport implements KinemaOutboundTransport {
@@ -242,15 +422,153 @@ class LoopbackHttpsTransport implements KinemaOutboundTransport {
 
 class DropFirstResponseTransport implements KinemaOutboundTransport {
   #dropped = false;
+  #droppedRequestBody: Uint8Array | null = null;
   constructor(private readonly inner: KinemaOutboundTransport) {}
+  get droppedRequestBody(): Uint8Array {
+    if (this.#droppedRequestBody === null) throw new Error('synthetic response loss did not capture an accepted request');
+    return this.#droppedRequestBody;
+  }
   async post(request: KinemaOutboundRequest): Promise<KinemaOutboundResponse> {
     const response = await this.inner.post(request);
     if (!this.#dropped) {
       this.#dropped = true;
+      this.#droppedRequestBody = request.body.slice();
       throw new Error('synthetic response loss after Hub acceptance');
     }
     return response;
   }
+}
+
+async function runLiveProtocolRejectionChecks(options: {
+  readonly transport: KinemaOutboundTransport;
+  readonly endpoint: string;
+  readonly authorization: string;
+  readonly credentialId: string;
+  readonly hostInstanceId: string;
+  readonly lastAcceptedSequence: number;
+  readonly acceptedReplayBody: Uint8Array;
+}): Promise<Record<string, 'passed'>> {
+  const post = (body: Uint8Array) => options.transport.post({
+    url: options.endpoint,
+    method: 'POST',
+    headers: {
+      authorization: options.authorization,
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+    body,
+    timeoutMs: 15_000,
+    maximumResponseBytes: 32 * 1024,
+  });
+
+  requireProtocolRejection(await post(Buffer.from('{', 'utf8')), 400, 'malformed_payload', 'malformed JSON');
+  requireProtocolRejection(await post(Buffer.from('{"unexpected":true}\n', 'utf8')), 400, 'malformed_payload', 'malformed schema');
+  requireProtocolRejection(
+    await post(new Uint8Array(KINEMA_HOST_MAX_REQUEST_BYTES + 1)),
+    413,
+    'payload_oversized',
+    'oversized payload',
+  );
+
+  const nextSequence = options.lastAcceptedSequence + 1;
+  const stale = makeProbeEnvelope({
+    credentialId: options.credentialId,
+    hostInstanceId: options.hostInstanceId,
+    sequence: nextSequence,
+    sentAt: new Date(Date.now() - 60 * 60_000).toISOString(),
+  });
+  requireProtocolRejection(await post(serializeKinemaMessage(stale)), 409, 'stale_request', 'stale timestamp');
+
+  const gap = makeProbeEnvelope({
+    credentialId: options.credentialId,
+    hostInstanceId: options.hostInstanceId,
+    sequence: nextSequence + 1,
+  });
+  requireProtocolRejection(await post(serializeKinemaMessage(gap)), 409, 'sequence_gap', 'sequence gap');
+
+  const outOfOrder = makeProbeEnvelope({
+    credentialId: options.credentialId,
+    hostInstanceId: options.hostInstanceId,
+    sequence: options.lastAcceptedSequence,
+  });
+  requireProtocolRejection(await post(serializeKinemaMessage(outOfOrder)), 409, 'sequence_replay', 'out-of-order sequence');
+
+  const acceptedReplay = parseKinemaHostRequest(options.acceptedReplayBody);
+  if (!acceptedReplay.ok || acceptedReplay.value.kind !== 'poll') {
+    throw new Error('accepted replay fixture is not a valid polling envelope');
+  }
+  const conflictingReplay: KinemaHostEnvelope = {
+    ...acceptedReplay.value,
+    payload: {
+      ...acceptedReplay.value.payload,
+      installedContractSha256: sha256('conflicting-replay-payload'),
+    },
+  };
+  requireProtocolRejection(
+    await post(serializeKinemaMessage(conflictingReplay)),
+    409,
+    'request_conflict',
+    'conflicting replay',
+  );
+
+  return {
+    malformedJson: 'passed',
+    malformedSchema: 'passed',
+    oversizedPayload: 'passed',
+    staleTimestamp: 'passed',
+    sequenceGap: 'passed',
+    outOfOrderSequence: 'passed',
+    conflictingReplay: 'passed',
+  };
+}
+
+function makeProbeEnvelope(input: {
+  readonly credentialId: string;
+  readonly hostInstanceId: string;
+  readonly sequence: number;
+  readonly sentAt?: string;
+}): KinemaHostEnvelope {
+  return {
+    protocolVersion: KINEMA_HOST_PROTOCOL_VERSION,
+    bridgeId: 'kinema-local-v1',
+    workspaceKey: 'cosmic-core',
+    credentialId: input.credentialId,
+    hostInstanceId: input.hostInstanceId,
+    sequence: input.sequence,
+    requestId: randomUUID(),
+    sentAt: input.sentAt ?? new Date().toISOString(),
+    kind: 'poll',
+    payload: {
+      hostVersion: HOST_VERSION,
+      supportedProtocolVersions: [KINEMA_HOST_PROTOCOL_VERSION],
+      installedContractSha256: sha256('kinema-disposable-rehearsal-contract-v1'),
+      lastHubReceiptId: null,
+      capabilities: KINEMA_HOST_CAPABILITIES_OFF,
+    },
+  };
+}
+
+export function requireProtocolRejection(
+  response: KinemaOutboundResponse,
+  expectedStatus: number,
+  expectedCode: string,
+  label: string,
+): void {
+  if (response.status !== expectedStatus) {
+    throw new Error(`${label} returned HTTP ${response.status}, expected ${expectedStatus}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(response.body).toString('utf8')) as unknown;
+  } catch {
+    throw new Error(`${label} returned a non-JSON rejection`);
+  }
+  if (!isExactErrorResponse(parsed, expectedCode)) throw new Error(`${label} returned an unexpected rejection code`);
+}
+
+function isExactErrorResponse(value: unknown, expectedCode: string): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === 1 && (value as Record<string, unknown>).error === expectedCode;
 }
 
 function createLoopbackReceiver(receiver: KinemaHostReceiver, pfx: Buffer, passphrase: string): Server {
@@ -264,15 +582,20 @@ function createLoopbackReceiver(receiver: KinemaHostReceiver, pfx: Buffer, passp
       }
       const chunks: Buffer[] = [];
       let total = 0;
+      let oversized = false;
       for await (const chunk of request) {
         const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         total += bytes.byteLength;
-        if (total > KINEMA_HOST_MAX_REQUEST_BYTES) throw new Error('request exceeds rehearsal byte limit');
-        chunks.push(bytes);
+        if (total > KINEMA_HOST_MAX_REQUEST_BYTES) {
+          oversized = true;
+          chunks.length = 0;
+        } else if (!oversized) {
+          chunks.push(bytes);
+        }
       }
       const result = await receiver.receive({
         authorization: typeof request.headers.authorization === 'string' ? request.headers.authorization : null,
-        body: Buffer.concat(chunks),
+        body: oversized ? new Uint8Array(KINEMA_HOST_MAX_REQUEST_BYTES + 1) : Buffer.concat(chunks),
       });
       response.writeHead(result.status, result.headers);
       response.end(result.body);
@@ -344,7 +667,12 @@ async function readBoundedDirectFile(path: string, requiredDirectory: string, ma
   }
 }
 
-async function expectBoundedFailure(operation: Promise<unknown>, timeoutMs: number, label: string): Promise<void> {
+async function expectBoundedFailure(
+  operation: Promise<unknown>,
+  timeoutMs: number,
+  label: string,
+  expectedError: (error: unknown) => boolean = () => true,
+): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   try {
     await Promise.race([
@@ -356,6 +684,21 @@ async function expectBoundedFailure(operation: Promise<unknown>, timeoutMs: numb
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes('unexpectedly succeeded') || message.includes('bounded timeout')) throw error;
+    if (!expectedError(error)) throw new Error(`${label} failed with an unexpected error class`, { cause: error });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<T>((_, rejectPromise) => {
+        timer = setTimeout(() => rejectPromise(new Error(`${label} exceeded its bounded timeout`)), timeoutMs);
+      }),
+    ]);
   } finally {
     if (timer) clearTimeout(timer);
   }

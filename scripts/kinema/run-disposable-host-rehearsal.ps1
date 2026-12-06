@@ -81,7 +81,6 @@ $pfxPath = Join-Path $tlsRoot 'loopback.pfx'
 $caPath = Join-Path $tlsRoot 'loopback-ca.pem'
 
 $sharedHandle = $null
-$lockedHandle = $null
 $fixtureOriginalSddl = $null
 $certificate = $null
 $rsa = $null
@@ -165,14 +164,8 @@ try {
     [System.IO.FileAccess]::Read,
     [System.IO.FileShare]::Read
   )
-  $lockedHandle = [System.IO.File]::Open(
-    (Join-Path $fixtureRoot 'pilot\locked.md'),
-    [System.IO.FileMode]::Open,
-    [System.IO.FileAccess]::Read,
-    [System.IO.FileShare]::None
-  )
-
   $env:KINEMA_REHEARSAL_PFX_PASSWORD = $pfxPassword
+  $env:KINEMA_REHEARSAL_PWSH_PATH = Join-Path $PSHOME 'pwsh.exe'
   & $tsx $runner `
     --confirm-disposable-rehearsal `
     --root $runRoot `
@@ -182,7 +175,7 @@ try {
 } finally {
   $cleanupErrors = [System.Collections.Generic.List[string]]::new()
   try { Remove-Item Env:\KINEMA_REHEARSAL_PFX_PASSWORD -ErrorAction SilentlyContinue } catch { $cleanupErrors.Add('environment cleanup failed') }
-  try { if ($lockedHandle) { $lockedHandle.Dispose() } } catch { $cleanupErrors.Add('locked handle cleanup failed') }
+  try { Remove-Item Env:\KINEMA_REHEARSAL_PWSH_PATH -ErrorAction SilentlyContinue } catch { $cleanupErrors.Add('PowerShell path cleanup failed') }
   try { if ($sharedHandle) { $sharedHandle.Dispose() } } catch { $cleanupErrors.Add('shared handle cleanup failed') }
   try {
     if ($fixtureOriginalSddl -and (Test-Path -LiteralPath $fixtureRoot)) {
