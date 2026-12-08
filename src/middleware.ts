@@ -97,6 +97,7 @@ export async function middleware(request: NextRequest) {
     pathname === '/api/health' ||
     pathname === '/api/live' ||
     pathname === '/api/mcp' ||
+    pathname === '/api/kinema/v1/host' ||
     isRunnerIngest ||
     // PWA install: browsers fetch the manifest WITHOUT session cookies; a
     // login redirect here would serve HTML and break installability. The
