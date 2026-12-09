@@ -161,7 +161,16 @@ export function buildCurrentTurnAttachmentText(attachments: readonly PromptAttac
   const parts: string[] = [];
   for (const a of attachments) {
     if (a.kind === 'image' || a.status !== 'ready' || !a.extractedText) {
-      const why = a.kind === 'image' && a.status === 'ready' ? 'image attached (shown to you as an image)' : `could not be read (${a.status})`;
+      const visualPdf =
+        a.kind === 'pdf' &&
+        a.status === 'ready' &&
+        (a.meta.pages ?? 0) <= ATTACHMENT_LIMITS.maxVisualPdfPages;
+      const why =
+        a.kind === 'image' && a.status === 'ready'
+          ? 'image attached (shown to you as an image)'
+          : visualPdf
+            ? 'PDF attached (shown to you visually as a document — read drawings, labels, and dimensions directly from the pages)'
+            : `could not be read (${a.status})`;
       parts.push(`[attachment ${a.id}: "${a.filename}" — ${describe(a)}; ${why}]`);
       continue;
     }

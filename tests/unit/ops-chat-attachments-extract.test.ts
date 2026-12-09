@@ -106,11 +106,11 @@ describe('extractAttachmentText', () => {
     expect(r.meta.pages).toBe(1);
   });
 
-  it('marks a PDF with no text layer (e.g. a scan) as unsupported, not failed', async () => {
+  it('keeps a PDF with no text layer (e.g. a scan/blueprint) as ready for visual reading', async () => {
     const r = await extractAttachmentText('pdf', makePdf(null));
-    expect(r.status).toBe('unsupported');
+    expect(r.status).toBe('ready');
     expect(r.text).toBeNull();
-    expect(r.error).toMatch(/No readable text/);
+    expect(r.error).toBeNull();
   });
 
   it('extracts the paragraphs of a DOCX', async () => {

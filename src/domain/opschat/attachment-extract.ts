@@ -123,7 +123,10 @@ export async function extractAttachmentText(kind: AttachmentKind, bytes: Buffer)
     if (capped.truncated) meta.truncated = true;
     meta.chars = capped.text.length;
     if (capped.text.trim().length === 0) {
-      // e.g. a scanned PDF with no text layer (OCR is out of scope for v1).
+      if (kind === 'pdf' && (meta.pages ?? 0) <= ATTACHMENT_LIMITS.maxVisualPdfPages) {
+        // Scanned or vector-only PDF (e.g. blueprints): no text layer, but readable visually by the model.
+        return { status: 'ready', text: null, error: null, meta };
+      }
       return { status: 'unsupported', text: null, error: 'No readable text was found in this file.', meta };
     }
     return { status: 'ready', text: capped.text, error: null, meta };
