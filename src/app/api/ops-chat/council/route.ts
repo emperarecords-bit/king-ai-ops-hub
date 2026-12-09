@@ -7,6 +7,10 @@ import { consumeRateLimit } from '@/domain/usage/rate-limit';
 import { serverEnv } from '@/lib/env.server';
 import { buildPulse, pulseContext } from '@/domain/opschat/pulse';
 import { heartbeatJson } from './heartbeat';
+import { getPromptAttachment } from '@/domain/opschat/attachments';
+import { ATTACHMENT_LIMITS } from '@/domain/opschat/attachment-limits';
+import { getObjectStore } from '@/domain/documents/object-store';
+import { type TurnDocument, type TurnImage } from '@/types/provider';
 import {
   runCouncil,
   CouncilUnavailableError,
@@ -46,7 +50,66 @@ const Body = z.object({
   message: z.string().trim().min(1).max(COUNCIL_MAX_QUESTION_CHARS),
   answer: z.string().trim().min(1).max(COUNCIL_MAX_ANSWER_CHARS),
   projectKey: z.string().trim().min(1).max(200).optional(),
+  attachmentIds: z.array(z.string().trim().min(1).max(200)).max(10).optional(),
 });
+
+const COUNCIL_IMAGE_TYPES = new Set<string>(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+
+async function loadCouncilAttachments(
+  userId: string,
+  attachmentIds: readonly string[] | undefined,
+): Promise<{ images: TurnImage[]; documents: TurnDocument[] }> {
+  if (!attachmentIds?.length) return { images: [], documents: [] };
+  const rows = await getDb().transaction(async (tx) => {
+    const found = [];
+    for (const id of attachmentIds) {
+      const row = await getPromptAttachment(tx, userId, id);
+      if (row) found.push(row);
+    }
+    return found;
+  });
+  const readyImages = rows.filter((a) => a.kind === 'image' && a.status === 'ready' && COUNCIL_IMAGE_TYPES.has(a.mimeType));
+  const readyPdfs = rows.filter(
+    (a) =>
+      a.kind === 'pdf' &&
+      a.status === 'ready' &&
+      a.mimeType === 'application/pdf' &&
+      (a.meta.pages ?? 0) <= ATTACHMENT_LIMITS.maxVisualPdfPages,
+  );
+  if (readyImages.length === 0 && readyPdfs.length === 0) return { images: [], documents: [] };
+
+  const store = await getObjectStore();
+  const images: TurnImage[] = [];
+  for (const a of readyImages) {
+    try {
+      const bytes = await store.get(a.objectKey);
+      images.push({ mediaType: a.mimeType as TurnImage['mediaType'], dataBase64: bytes.toString('base64') });
+    } catch (err) {
+      log.warn('ops-chat council attachment image unavailable', { attachmentId: a.id, err });
+    }
+  }
+
+  const documents: TurnDocument[] = [];
+  let totalPdfBytes = 0;
+  for (const a of readyPdfs) {
+    try {
+      const bytes = await store.get(a.objectKey);
+      if (totalPdfBytes + bytes.byteLength > ATTACHMENT_LIMITS.maxVisualPdfTotalBytes) {
+        log.warn('ops-chat council visual pdf skipped (turn byte cap)', { attachmentId: a.id, bytes: bytes.byteLength });
+        continue;
+      }
+      totalPdfBytes += bytes.byteLength;
+      documents.push({
+        filename: a.filename,
+        mediaType: 'application/pdf',
+        dataBase64: bytes.toString('base64'),
+      });
+    } catch (err) {
+      log.warn('ops-chat council attachment pdf unavailable', { attachmentId: a.id, err });
+    }
+  }
+  return { images, documents };
+}
 
 export async function POST(req: Request): Promise<Response> {
   // Auth resolves first so failures are clean status codes.
@@ -112,8 +175,18 @@ export async function POST(req: Request): Promise<Response> {
   // already returned a proper status code above; from here the response is a 200 JSON body that is preceded by
   // whitespace heartbeats (valid JSON — leading whitespace is ignored by any parser) so no proxy closes a quiet
   // connection. The body is the Council result, or { error } with the same safe message the 503/500 used to carry.
+  const { images, documents } = await loadCouncilAttachments(auth.user.id, body.attachmentIds);
+
   const run = (): Promise<CouncilResult> =>
-    runCouncil({ question: body.message, primaryAnswer: body.answer, context, focusWorkspace, signal: req.signal });
+    runCouncil({
+      question: body.message,
+      primaryAnswer: body.answer,
+      context,
+      focusWorkspace,
+      ...(images.length ? { images } : {}),
+      ...(documents.length ? { documents } : {}),
+      signal: req.signal,
+    });
   return heartbeatJson(run, COUNCIL_HEARTBEAT_MS, (err) => {
     if (err instanceof CouncilUnavailableError) return { error: err.message };
     log.error('ops-chat council failed', { err });

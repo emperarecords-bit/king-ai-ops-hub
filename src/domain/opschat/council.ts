@@ -1,6 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
-import { type AIProvider, type ProviderId } from '@/types/provider';
+import { type AIProvider, type ProviderId , type TurnDocument, type TurnImage } from '@/types/provider';
 import { getProvider as defaultGetProvider } from '@/providers/registry';
 import { FLAGSHIP_MODELS } from '@/orchestration/routing';
 import { OPS_CHAT_MAX_MESSAGE_CHARS } from '@/domain/opschat/limits';
@@ -114,6 +114,8 @@ export interface CouncilInput {
   readonly context: string;
   /** Optional name of the workspace the owner asked Council to focus on. */
   readonly focusWorkspace?: string;
+  readonly images?: readonly TurnImage[];
+  readonly documents?: readonly TurnDocument[];
   readonly signal?: AbortSignal;
 }
 
@@ -228,7 +230,12 @@ async function runReviewer(
     const res = await provider.execute({
       model: REVIEWER_MODEL[assignment.provider],
       system: ROLE_PROMPT[assignment.role],
-      turns: [{ role: 'user', content: reviewerInput(input) }],
+      turns: [{
+        role: 'user',
+        content: reviewerInput(input),
+        ...(input.images?.length ? { images: input.images } : {}),
+        ...(input.documents?.length ? { documents: input.documents } : {}),
+      }],
       temperature: 0.2,
       maxOutputTokens: COUNCIL_MAX_REVIEWER_TOKENS,
       timeoutMs: COUNCIL_REVIEWER_TIMEOUT_MS,

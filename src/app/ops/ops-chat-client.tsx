@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { consumeOpsChatStream } from './ops-chat-stream';
@@ -65,21 +65,21 @@ const COMPLETION_TONE: Record<CompletionLabel, string> = {
   FAILED: 'text-[var(--danger,#c37474)]',
 };
 
-/** P5c-3: a finished run reported back into the conversation that started it (server record — not a model reply). */
+/** P5c-3: a finished run reported back into the conversation that started it (server record â€” not a model reply). */
 function CompletionRow({ e }: { e: CompletionEntry }) {
   return (
     <div data-testid="completion-entry" className="flex justify-start">
       <div className="max-w-[85%] rounded-2xl rounded-bl-sm border border-[var(--accent)] bg-[var(--surface)] px-3.5 py-2.5 text-sm leading-relaxed shadow-sm">
         <div className="mb-1 text-xs opacity-50">
-          Ops Chat · work finished · <span className={COMPLETION_TONE[e.resultLabel]}>{e.resultLabel}</span>
+          Ops Chat Â· work finished Â· <span className={COMPLETION_TONE[e.resultLabel]}>{e.resultLabel}</span>
         </div>
         <p>{completionReplyLead(e)}</p>
         {e.excerpt ? (
           // Untrusted AI output, bounded server-side: rendered by a minimal escaping renderer (no HTML, no links).
           <div data-testid="completion-excerpt" className="mt-2 rounded-md border border-[var(--border)] px-3 py-2">
-            <p className="mb-1 text-[11px] uppercase tracking-wide text-[var(--muted)]">From the run · {e.resultLabel}</p>
+            <p className="mb-1 text-[11px] uppercase tracking-wide text-[var(--muted)]">From the run Â· {e.resultLabel}</p>
             <ExcerptMarkdown text={e.excerpt} />
-            {e.excerptTruncated ? <p className="mt-1 text-[11px] text-[var(--muted)]">… continues — open the full result, or ask “what did it come back with?”</p> : null}
+            {e.excerptTruncated ? <p className="mt-1 text-[11px] text-[var(--muted)]">â€¦ continues â€” open the full result, or ask â€œwhat did it come back with?â€</p> : null}
           </div>
         ) : null}
         {e.taskPath ? (
@@ -98,7 +98,7 @@ function PriceSourcesBlock({ pricing }: { pricing: PricedLine[] }) {
   return (
     <div data-testid="price-sources" className="mt-1 rounded border border-[var(--warning,#d9a441)] px-2 py-1.5 text-xs">
       <p className="font-semibold text-[var(--warning,#d9a441)]">
-        {n} suggested price{n === 1 ? '' : 's'} — check before confirming
+        {n} suggested price{n === 1 ? '' : 's'} â€” check before confirming
       </p>
       <ul className="mt-1 space-y-0.5">
         {pricing.map((l, i) => (
@@ -106,7 +106,7 @@ function PriceSourcesBlock({ pricing }: { pricing: PricedLine[] }) {
             <span className={l.source === 'owner' ? 'text-[var(--muted)]' : 'font-semibold'}>
               {l.source === 'owner' ? 'Yours' : l.source === 'estimate' ? 'Estimate' : 'Researched'}
             </span>
-            {' · '}
+            {' Â· '}
             {l.description}
             {l.note ? <span className="text-[var(--muted)]"> ({l.note})</span> : null}
           </li>
@@ -124,13 +124,13 @@ function linkedRunTone(v: LinkedRunView): string {
   return 'text-[var(--muted)]';
 }
 
-/** What the run a confirmed dispatch / re-run card started actually did — server-derived, never inferred. */
+/** What the run a confirmed dispatch / re-run card started actually did â€” server-derived, never inferred. */
 function LinkedRunLine({ view, projectKey }: { view: LinkedRunView; projectKey: string | null }) {
   if (isReportedAsCompletion(view)) {
     // The completion reply in the conversation says what happened (with the label + excerpt); say it once.
     return (
       <p data-testid="linked-run" className={`mt-1 text-xs ${linkedRunTone(view)}`}>
-        Finished — see the Ops Chat reply below for what came back.
+        Finished â€” see the Ops Chat reply below for what came back.
       </p>
     );
   }
@@ -169,7 +169,7 @@ type Proposal =
       agentName: string;
       reviewerAgentId?: string | null;
       reviewerName?: string | null;
-      /** P5c-2: an "update this job" card — the task it updates and how many owner decisions it applies. */
+      /** P5c-2: an "update this job" card â€” the task it updates and how many owner decisions it applies. */
       updateOf?: { taskId: string; taskTitle: string; runId: string; decisions: number };
     }
   | { kind: 'rerun_task'; projectKey: string; workspaceName: string; taskId: string; taskTitle: string }
@@ -355,7 +355,7 @@ interface CouncilState {
 }
 
 /** A transcript row (see ops-chat-transcript.ts) plus client-only Council state. Owner rows use the
- *  owner message id — which IS the client-minted turnId — as their id. */
+ *  owner message id â€” which IS the client-minted turnId â€” as their id. */
 interface Msg extends TranscriptMsg {
   council?: CouncilState;
   /** Assistant replies streamed in this session: the tools the reply used, in order (not persisted). */
@@ -431,7 +431,7 @@ function Rich({ text }: { text: string }) {
   );
 }
 
-/** The tools a reply used, as one expandable line (like "Ran 3 commands ›"). */
+/** The tools a reply used, as one expandable line (like "Ran 3 commands â€º"). */
 export function StepsLine({ steps }: { steps: readonly ReplyStep[] }) {
   return (
     <details data-testid="reply-steps" className="mb-1.5 text-xs text-[var(--muted)]">
@@ -471,7 +471,7 @@ export function FoldableReply({ text, streaming }: { text: string; streaming: bo
   );
 }
 
-/** The proposed content of an approval (rendered + redacted server-side) — what the owner is deciding. */
+/** The proposed content of an approval (rendered + redacted server-side) â€” what the owner is deciding. */
 function ApprovalContentBlock({ content }: { content: ApprovalContentView }) {
   return (
     <div className="mt-2 rounded-md border border-[var(--border)] p-2">
@@ -507,44 +507,44 @@ function ApprovalContentBlock({ content }: { content: ApprovalContentView }) {
 function doneLabel(p: Proposal, result?: CardResult): string {
   switch (p.kind) {
     case 'answer_question':
-      return `✓ Recorded — saved and added to ${p.workspaceName}'s knowledge.`;
+      return `âœ“ Recorded â€” saved and added to ${p.workspaceName}'s knowledge.`;
     case 'decide_approval':
-      return `✓ ${p.decision === 'approved' ? 'Approved' : 'Rejected'} in ${p.workspaceName}.`;
+      return `âœ“ ${p.decision === 'approved' ? 'Approved' : 'Rejected'} in ${p.workspaceName}.`;
     case 'dispatch_task':
-      return `✓ Started — task queued in ${p.workspaceName}.`;
+      return `âœ“ Started â€” task queued in ${p.workspaceName}.`;
     case 'rerun_task':
-      // The server's real outcome (new attempt vs already queued) — never a fixed "queued" claim.
-      if (result?.outcome === 'already_queued') return `ⓘ "${p.taskTitle}": ${result.message ?? 'already queued — nothing new was queued.'}`;
-      if (result?.outcome === 'started') return `✓ "${p.taskTitle}": ${result.message ?? 're-run started as a new attempt.'}`;
-      return `✓ Re-run requested for "${p.taskTitle}".`;
+      // The server's real outcome (new attempt vs already queued) â€” never a fixed "queued" claim.
+      if (result?.outcome === 'already_queued') return `â“˜ "${p.taskTitle}": ${result.message ?? 'already queued â€” nothing new was queued.'}`;
+      if (result?.outcome === 'started') return `âœ“ "${p.taskTitle}": ${result.message ?? 're-run started as a new attempt.'}`;
+      return `âœ“ Re-run requested for "${p.taskTitle}".`;
     case 'record_decision':
-      return `✓ Recorded — later runs of "${p.taskTitle}" will be given it.`;
+      return `âœ“ Recorded â€” later runs of "${p.taskTitle}" will be given it.`;
     case 'accept_decisions':
-      return `✓ Accepted ${p.decisions.length} decision${p.decisions.length === 1 ? '' : 's'} in ${p.workspaceName}.`;
+      return `âœ“ Accepted ${p.decisions.length} decision${p.decisions.length === 1 ? '' : 's'} in ${p.workspaceName}.`;
     case 'record_batch':
-      return `✓ Recorded ${batchCount(p)} in ${p.workspaceName}${p.decisions.length > 0 && p.taskTitle ? ` — later runs of "${p.taskTitle}" will be given the decisions` : ''}.`;
+      return `âœ“ Recorded ${batchCount(p)} in ${p.workspaceName}${p.decisions.length > 0 && p.taskTitle ? ` â€” later runs of "${p.taskTitle}" will be given the decisions` : ''}.`;
     case 'github_pr':
-      return `✓ Pull request requested in ${p.repo}.`;
+      return `âœ“ Pull request requested in ${p.repo}.`;
     case 'github_merge':
-      return `✓ Merge requested for PR #${p.prNumber} in ${p.repo}.`;
+      return `âœ“ Merge requested for PR #${p.prNumber} in ${p.repo}.`;
     case 'github_rerun':
-      return `✓ Re-run requested for run ${p.runId} in ${p.repo}.`;
+      return `âœ“ Re-run requested for run ${p.runId} in ${p.repo}.`;
     case 'github_revert':
-      return `✓ Revert pull request requested for ${p.targetSha.slice(0, 7)} in ${p.repo}.`;
+      return `âœ“ Revert pull request requested for ${p.targetSha.slice(0, 7)} in ${p.repo}.`;
     case 'supabase_deploy':
-      return `✓ Deploy requested for "${p.functionSlug}" in project ${p.projectRef}.`;
+      return `âœ“ Deploy requested for "${p.functionSlug}" in project ${p.projectRef}.`;
     case 'vercel_mutation':
-      return `✓ ${p.operation} requested for ${p.vercelProjectId}.`;
+      return `âœ“ ${p.operation} requested for ${p.vercelProjectId}.`;
     case 'accuratebids_quote':
-      return '✓ Draft quote created in AccurateBids.';
+      return 'âœ“ Draft quote created in AccurateBids.';
     case 'accuratebids_invoice':
-      return '✓ Invoice created in AccurateBids.';
+      return 'âœ“ Invoice created in AccurateBids.';
     case 'accuratebids_send':
-      return `✓ ${abSendWhat(p)[0]!.toUpperCase()}${abSendWhat(p).slice(1)} emailed to the customer.`;
+      return `âœ“ ${abSendWhat(p)[0]!.toUpperCase()}${abSendWhat(p).slice(1)} emailed to the customer.`;
     case 'accuratebids_contact_patch':
-      // Deliberately not "✓ Updated": AccurateBids reports whether anything actually differed, and
+      // Deliberately not "âœ“ Updated": AccurateBids reports whether anything actually differed, and
       // the executor's own message carries that. This line only confirms the call landed.
-      return "✓ Contact details saved on the draft quote (nothing emailed).";
+      return "âœ“ Contact details saved on the draft quote (nothing emailed).";
   }
 }
 /** "3 answers and 4 decisions" for a batch card. */
@@ -555,41 +555,41 @@ function batchCount(p: Extract<Proposal, { kind: 'record_batch' }>): string {
 function headerLabel(p: Proposal): string {
   switch (p.kind) {
     case 'answer_question':
-      return `Confirm — record this answer in ${p.workspaceName}`;
+      return `Confirm â€” record this answer in ${p.workspaceName}`;
     case 'decide_approval':
-      return `Confirm — ${p.decision === 'approved' ? 'approve' : 'reject'} in ${p.workspaceName}`;
+      return `Confirm â€” ${p.decision === 'approved' ? 'approve' : 'reject'} in ${p.workspaceName}`;
     case 'dispatch_task':
-      return `Confirm — start a task in ${p.workspaceName} (uses tokens)`;
+      return `Confirm â€” start a task in ${p.workspaceName} (uses tokens)`;
     case 'rerun_task':
-      return `Confirm — re-run in ${p.workspaceName} (uses tokens)`;
+      return `Confirm â€” re-run in ${p.workspaceName} (uses tokens)`;
     case 'record_decision':
-      return `Confirm — record this decision in ${p.workspaceName}`;
+      return `Confirm â€” record this decision in ${p.workspaceName}`;
     case 'accept_decisions':
-      return `Confirm — accept ${p.decisions.length} extracted decision${p.decisions.length === 1 ? '' : 's'} in ${p.workspaceName}`;
+      return `Confirm â€” accept ${p.decisions.length} extracted decision${p.decisions.length === 1 ? '' : 's'} in ${p.workspaceName}`;
     case 'record_batch':
-      return `Confirm — record ${batchCount(p)} in ${p.workspaceName} (one tap)`;
+      return `Confirm â€” record ${batchCount(p)} in ${p.workspaceName} (one tap)`;
     case 'github_pr':
-      return `Confirm — open a pull request in ${p.repo}`;
+      return `Confirm â€” open a pull request in ${p.repo}`;
     case 'github_merge':
-      return `Confirm — merge PR #${p.prNumber} in ${p.repo}`;
+      return `Confirm â€” merge PR #${p.prNumber} in ${p.repo}`;
     case 'github_rerun':
-      return `Confirm — re-run failed jobs of run ${p.runId} in ${p.repo}`;
+      return `Confirm â€” re-run failed jobs of run ${p.runId} in ${p.repo}`;
     case 'github_revert':
-      return `Confirm — revert merged change ${p.targetSha.slice(0, 7)} in ${p.repo}`;
+      return `Confirm â€” revert merged change ${p.targetSha.slice(0, 7)} in ${p.repo}`;
     case 'supabase_deploy':
-      return `Confirm — deploy "${p.functionSlug}" to project ${p.projectRef}`;
+      return `Confirm â€” deploy "${p.functionSlug}" to project ${p.projectRef}`;
     case 'vercel_mutation':
       return p.operation === 'redeploy'
-        ? `Confirm — redeploy in ${p.vercelProjectId} (no traffic change)`
-        : `Confirm — ${p.operation} PRODUCTION in ${p.vercelProjectId}`;
+        ? `Confirm â€” redeploy in ${p.vercelProjectId} (no traffic change)`
+        : `Confirm â€” ${p.operation} PRODUCTION in ${p.vercelProjectId}`;
     case 'accuratebids_quote':
-      return 'Confirm — draft a quote in AccurateBids (not sent to the customer)';
+      return 'Confirm â€” draft a quote in AccurateBids (not sent to the customer)';
     case 'accuratebids_invoice':
-      return 'Confirm — create a real unpaid invoice in AccurateBids (not sent yet)';
+      return 'Confirm â€” create a real unpaid invoice in AccurateBids (not sent yet)';
     case 'accuratebids_send':
-      return `Confirm — EMAIL the ${abSendWhat(p)} to the customer`;
+      return `Confirm â€” EMAIL the ${abSendWhat(p)} to the customer`;
     case 'accuratebids_contact_patch':
-      return "Confirm — overwrite the customer's contact details on a draft quote";
+      return "Confirm â€” overwrite the customer's contact details on a draft quote";
   }
 }
 function confirmLabel(p: Proposal): string {
@@ -662,7 +662,7 @@ function CouncilList({ title, items }: { title: string; items: string[] }) {
  * an "Ask Council" button (Council never runs on its own), a running state while
  * the independent reviewers work, and one compact synthesis card with optional
  * drill-down into each reviewer's concise conclusion. Stacks vertically for
- * mobile — no fixed widths.
+ * mobile â€” no fixed widths.
  */
 function CouncilBlock({
   state,
@@ -684,10 +684,10 @@ function CouncilBlock({
           onClick={onAsk}
           className="rounded-full border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--foreground)] disabled:opacity-40"
         >
-          ⚖️ Ask Council
+          âš–ï¸ Ask Council
         </button>
         <p className="mt-1 text-[11px] text-[var(--muted)]">
-          Gets several independent model reviews (accuracy · risk · alternative) — uses extra model calls.
+          Gets several independent model reviews (accuracy Â· risk Â· alternative) â€” uses extra model calls.
         </p>
       </div>
     );
@@ -696,9 +696,9 @@ function CouncilBlock({
   if (state.status === 'running') {
     return (
       <div className="mt-3 rounded-md border border-[var(--border)] bg-[var(--surface-raised,rgba(120,160,255,0.06))] p-3">
-        <p className="text-sm">⚖️ Council is reviewing…</p>
+        <p className="text-sm">âš–ï¸ Council is reviewingâ€¦</p>
         <p className="mt-1 text-xs text-[var(--muted)]">
-          Accuracy · Risk · Alternative reviewers running independently. This uses several model calls.
+          Accuracy Â· Risk Â· Alternative reviewers running independently. This uses several model calls.
         </p>
       </div>
     );
@@ -707,7 +707,7 @@ function CouncilBlock({
   if (state.status === 'error') {
     return (
       <div className="mt-3 rounded-md border border-[var(--border)] p-3">
-        <p className="text-sm text-[var(--danger,#c37474)]">⚖️ {state.error ?? 'Council is unavailable right now.'}</p>
+        <p className="text-sm text-[var(--danger,#c37474)]">âš–ï¸ {state.error ?? 'Council is unavailable right now.'}</p>
         <button
           type="button"
           disabled={disabled}
@@ -726,12 +726,12 @@ function CouncilBlock({
   return (
     <div className="mt-3 flex flex-col gap-1 rounded-md border border-[var(--accent)] bg-[var(--surface-raised,rgba(120,160,255,0.06))] p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">⚖️ Council review</p>
+        <p className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">âš–ï¸ Council review</p>
         <span className={'rounded-full border px-2 py-0.5 text-[11px] font-semibold ' + CONFIDENCE_STYLE[s.confidence]}>
           {s.confidence} confidence
         </span>
         {r.degraded ? (
-          <span className="text-[11px] text-[var(--muted)]">· some reviewers unavailable</span>
+          <span className="text-[11px] text-[var(--muted)]">Â· some reviewers unavailable</span>
         ) : null}
       </div>
 
@@ -772,14 +772,14 @@ function CouncilBlock({
       </div>
 
       <p className="mt-2 text-[11px] text-[var(--muted)]">
-        Council is review-only and changes nothing. To act on this, ask Ops Chat to prepare it — actions still go through confirm.
+        Council is review-only and changes nothing. To act on this, ask Ops Chat to prepare it â€” actions still go through confirm.
       </p>
     </div>
   );
 }
 
 /** Display state for a card: a governed action can be RECORDED `done` while its executor reported a
- *  non-success outcome (blocked / precondition failed) — show that honestly, never as a false "done". */
+ *  non-success outcome (blocked / precondition failed) â€” show that honestly, never as a false "done". */
 function effectiveCard(card: TranscriptCard): TranscriptCard {
   const ex = card.executed;
   if (card.state === 'done' && ex && GOVERNED_MUTATION_KINDS.has(String(card.proposal.kind)) && ex.outcome !== 'succeeded') {
@@ -791,19 +791,19 @@ function effectiveCard(card: TranscriptCard): TranscriptCard {
 
 /**
  * Ops Chat surface (v2.2 + Council + persistence). Streams replies over SSE, shows what it's
- * looking up, and renders a confirm card per proposed action — answering a question,
+ * looking up, and renders a confirm card per proposed action â€” answering a question,
  * approving/rejecting, or dispatching/re-running work. The write (or run) happens only on Confirm.
  * Each completed answer also offers an optional, owner-triggered Council review.
  *
  * PERSISTENCE: the transcript comes from the server store (see page.tsx), so it survives refresh and
  * resumes on any device. Every send carries a client-minted `conversationId` (minted once, on the
  * first send of a new conversation) and a fresh `turnId`; a card becomes actionable only when the
- * `saved` event supplies its persisted proposalId, and Confirm/Cancel send ONLY that id — the server
+ * `saved` event supplies its persisted proposalId, and Confirm/Cancel send ONLY that id â€” the server
  * reloads the immutable stored proposal.
  *
  * RECOVERY: an owner turn with no saved reply (whatever the cause) is the conversation's pending turn.
  * It pauses new sends (the server runs turns in order) and is offered as an explicit "Resume message"
- * that re-sends the exact (conversationId, turnId, content) — never a new turnId, and never automatic,
+ * that re-sends the exact (conversationId, turnId, content) â€” never a new turnId, and never automatic,
  * because a resume can spend a model call.
  */
 export function OpsChatClient({
@@ -828,7 +828,7 @@ export function OpsChatClient({
   conversationUsage?: PanelUsage | null;
   /** P5c-3: completion entries older than every loaded message (shown first). */
   leadingCompletions?: CompletionEntry[];
-  /** The build that rendered this page — compared with the server's current build to detect a stale tab. */
+  /** The build that rendered this page â€” compared with the server's current build to detect a stale tab. */
   buildId?: string | null;
 }) {
   const [initialTranscript] = useState(() => buildTranscript(persisted, leadingCompletions));
@@ -846,7 +846,7 @@ export function OpsChatClient({
   const [currentId, setCurrentId] = useState<string | null>(initialConversationId);
   const [input, setInput] = useState('');
 
-  // Build skew: a tab left open across a deploy keeps running OLD client code (Hub prod 2026-10-22 — it never got live
+  // Build skew: a tab left open across a deploy keeps running OLD client code (Hub prod 2026-10-22 â€” it never got live
   // refresh, so finished work never appeared). Check the server's build when the tab becomes visible again and every
   // BUILD_CHECK_MS while visible; on a mismatch show a reload banner. Never reloads by itself (an unsent draft would be lost).
   const [buildSkewed, setBuildSkewed] = useState(false);
@@ -861,7 +861,7 @@ export function OpsChatClient({
         const j = (await res.json()) as { buildId?: string };
         if (!stopped && isBuildSkewed(buildId, j.buildId)) setBuildSkewed(true);
       } catch {
-        // offline / transient — try again on the next visibility change or tick
+        // offline / transient â€” try again on the next visibility change or tick
       }
     };
     const onVisible = (): void => void check();
@@ -875,7 +875,7 @@ export function OpsChatClient({
   }, [buildId]);
 
   // P5c-3 live refresh: while something this conversation started can still change (a dispatch / re-run card being
-  // confirmed, or its run queued / running), re-read the linked runs every RUN_POLL_MS — only while the tab is
+  // confirmed, or its run queued / running), re-read the linked runs every RUN_POLL_MS â€” only while the tab is
   // visible, backing off on errors, and stopping by itself once everything has finished. A run that finishes while
   // the owner is looking then shows its outcome on the card and a completion entry in the chat without anyone asking.
   // No model call, nothing written.
@@ -912,8 +912,8 @@ export function OpsChatClient({
   // Files uploaded into this conversation for the NEXT send (uploaded immediately, sent with the message).
   const [composerFiles, setComposerFiles] = useState<ComposerFile[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  // Field use (owner request 2026-11-13): a SEPARATE camera input. `capture` must never go on the 📎
-  // picker — on iOS/Android it narrows that picker to the camera and blocks choosing a PDF or an
+  // Field use (owner request 2026-11-13): a SEPARATE camera input. `capture` must never go on the ðŸ“Ž
+  // picker â€” on iOS/Android it narrows that picker to the camera and blocks choosing a PDF or an
   // existing photo. Two inputs keep one-tap snapping AND full library/document uploads.
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const [streaming, setStreaming] = useState(false);
@@ -932,7 +932,7 @@ export function OpsChatClient({
 
   const pending = useMemo(() => pendingTurnOf(messages, outsidePending), [messages, outsidePending]);
 
-  // Voice (owner request 2026-10-22; rules in ./ops-chat-voice). 🎤 DICTATE puts speech into the message box — the
+  // Voice (owner request 2026-10-22; rules in ./ops-chat-voice). ðŸŽ¤ DICTATE puts speech into the message box â€” the
   // owner still presses Send. TALK is hands-free: a pause sends what was said, the reply is read aloud, then it
   // listens again. Voice NEVER confirms a card: a reply with a card is read with a pointer to it and Talk stops.
   const [handsFree, setHandsFree] = useState(false);
@@ -1004,7 +1004,7 @@ export function OpsChatClient({
     // Owner report 2026-12-01: "it just takes over and there's nothing I can do about it. I can't
     // scroll up and continue to read while it finished answering."
     //
-    // This effect re-runs on every streamed chunk, and it used to scroll to the bottom every time —
+    // This effect re-runs on every streamed chunk, and it used to scroll to the bottom every time â€”
     // so scrolling up during an answer was undone within milliseconds and reading back was
     // impossible until the reply finished. Now the transcript only FOLLOWS the stream while you are
     // already at the bottom. Scroll away and it leaves you alone; the "Jump to latest" button comes
@@ -1016,7 +1016,7 @@ export function OpsChatClient({
   /**
    * Are we pinned to the bottom? Recomputed from the scroll container on every scroll, so it tracks
    * the owner's thumb rather than guessing from what arrived. The 80 px slack means "close enough to
-   * the bottom" still counts as following — a few pixels of inertia should not silently detach it.
+   * the bottom" still counts as following â€” a few pixels of inertia should not silently detach it.
    */
   const onTranscriptScroll = useCallback(() => {
     const el = scrollerRef.current;
@@ -1050,11 +1050,11 @@ export function OpsChatClient({
    *
    * HONEST LIMIT, and the UI says so: this stops the BROWSER reading the stream. The turn may still
    * finish on the server and be saved, so the full answer can reappear on reload. It is not a
-   * cancel, and it is deliberately not described as one — nothing is written by a turn either way
+   * cancel, and it is deliberately not described as one â€” nothing is written by a turn either way
    * (the only write path is an explicit Confirm on a card), so the risk of stopping is just an
    * answer you only half read.
    *
-   * Whatever had already streamed in is KEPT on screen — the point is to stop the firehose and read
+   * Whatever had already streamed in is KEPT on screen â€” the point is to stop the firehose and read
    * what is there, not to throw it away.
    */
   function stopAnswer() {
@@ -1089,7 +1089,7 @@ export function OpsChatClient({
       status = res.status;
       json = await res.json().catch(() => null);
     } catch {
-      // The request may or may not have reached the server — never confirm again blind.
+      // The request may or may not have reached the server â€” never confirm again blind.
       setCard(msgId, index, { state: 'unrecorded', error: RELOAD_TO_SEE_STATE });
       return;
     }
@@ -1115,11 +1115,24 @@ export function OpsChatClient({
     if (!m || m.role !== 'assistant' || !m.question || m.content.trim().length === 0) return;
     if (m.council?.status === 'running') return;
     setCouncil(msgId, { status: 'running', result: undefined, error: undefined, showReviewers: false });
+    const idx = messages.findIndex((x) => x.id === msgId);
+    let attachmentIds: string[] = [];
+    for (let i = idx - 1; i >= 0; i--) {
+      const prev = messages[i];
+      if (prev?.role === 'owner') {
+        attachmentIds = (prev.attachments ?? []).map((a) => a.id).filter(Boolean);
+        break;
+      }
+    }
     try {
       const res = await fetch('/api/ops-chat/council', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: m.question, answer: m.content }),
+        body: JSON.stringify({
+          message: m.question,
+          answer: m.content,
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+        }),
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
@@ -1223,11 +1236,11 @@ export function OpsChatClient({
 
     const controller = new AbortController();
     abortRef.current = controller;
-    // Browser watchdog: no Send may leave the UI stuck on "Thinking…". At the deadline we abort the fetch; the
+    // Browser watchdog: no Send may leave the UI stuck on "Thinkingâ€¦". At the deadline we abort the fetch; the
     // server enforces its own (slightly shorter) deadline, so normally a clean timeout error arrives first and
-    // this is the backstop. A timed-out request wrote nothing — the only write path is an explicit Confirm.
+    // this is the backstop. A timed-out request wrote nothing â€” the only write path is an explicit Confirm.
     // A hidden tab THROTTLES the timer, so we also re-check the wall-clock deadline on `visibilitychange`: the
-    // instant the tab is foregrounded again, an overrun fires immediately rather than hanging on "Thinking…".
+    // instant the tab is foregrounded again, an overrun fires immediately rather than hanging on "Thinkingâ€¦".
     let timedOut = false;
     const watchdog = createDeadlineWatchdog(OPS_CHAT_CLIENT_TIMEOUT_MS, () => {
       timedOut = true;
@@ -1248,7 +1261,7 @@ export function OpsChatClient({
       replyText += delta;
       patchReply((m) => ({ ...m, content: m.content + delta }));
     };
-    // No `saved` ⇒ no terminal reply was recorded. Drop the local bubble so the transcript matches the
+    // No `saved` â‡’ no terminal reply was recorded. Drop the local bubble so the transcript matches the
     // store; the owner turn stays awaiting and becomes the recovery state (Resume message).
     let saved = false;
     const dropUnsavedReply = () => {
@@ -1274,7 +1287,7 @@ export function OpsChatClient({
           /* non-JSON */
         }
         // A 4xx is rejected BEFORE the owner turn is persisted (invalid / not found / id conflict), so a
-        // fresh send leaves nothing to resume — remove it. A 5xx may or may not have persisted it: keep
+        // fresh send leaves nothing to resume â€” remove it. A 5xx may or may not have persisted it: keep
         // it as pending; Resume is idempotent either way.
         if (t.fresh && res.status >= 400 && res.status < 500) {
           setMessages((prev) => prev.filter((m) => !(m.role === 'owner' && m.id === t.turnId)));
@@ -1282,7 +1295,7 @@ export function OpsChatClient({
         throw new Error(msg);
       }
 
-      // Resolves the instant the server sends `done` (or `error`) — never waits
+      // Resolves the instant the server sends `done` (or `error`) â€” never waits
       // for the connection to close.
       const result = await consumeOpsChatStream(res.body, {
         onDelta: (text) => {
@@ -1303,12 +1316,12 @@ export function OpsChatClient({
           patchReply((m) => ({ ...m, cards: [...(m.cards ?? []), { proposal, correlationKey, state: 'pending' as const }] }));
         },
         onSaved: (s) => {
-          // The commit point that makes cards actionable — only accept it for THIS request's conversation.
+          // The commit point that makes cards actionable â€” only accept it for THIS request's conversation.
           // (The server never emits another; if it did, ignore it: the turn stays pending, cards stay inert.)
           if (s.conversationId !== t.conversationId) return;
           saved = true;
           patchReply((m) => ({ ...m, status: s.status, cards: applySavedMapping(m.cards, s.proposals) }));
-          // The owner turn now has a terminal reply (complete OR interrupted) — it no longer blocks sending.
+          // The owner turn now has a terminal reply (complete OR interrupted) â€” it no longer blocks sending.
           setMessages((prev) => prev.map((m) => (m.role === 'owner' && m.id === t.turnId ? { ...m, awaitingReply: false } : m)));
           setOutsidePending((p) => (p?.turnId === t.turnId ? null : p));
         },
@@ -1322,7 +1335,7 @@ export function OpsChatClient({
       }
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
-        // Watchdog fired → bounded timeout with a clear, retryable message.
+        // Watchdog fired â†’ bounded timeout with a clear, retryable message.
         // Any other abort (component unmount / navigation) stays silent.
         if (timedOut) {
           setError(OPS_CHAT_TIMEOUT_MESSAGE);
@@ -1330,7 +1343,7 @@ export function OpsChatClient({
         } else if (stoppedByOwnerRef.current) {
           // Deliberate stop: keep what arrived and label it, rather than dropping the text the
           // owner stopped in order to read. Not an error, so no error banner.
-          patchReply((m) => ({ ...m, content: `${m.content}${m.content.trim() ? '\n\n' : ''}— stopped. The full answer may still finish saving; reload to see it.` }));
+          patchReply((m) => ({ ...m, content: `${m.content}${m.content.trim() ? '\n\n' : ''}â€” stopped. The full answer may still finish saving; reload to see it.` }));
         }
         return;
       }
@@ -1423,11 +1436,11 @@ export function OpsChatClient({
                   <Rich text={m.content} />
                 )
               ) : m.role === 'assistant' && !m.cards ? (
-                <span className="opacity-60">{toolActivity ? `🔍 ${toolActivity}…` : 'Thinking…'}</span>
+                <span className="opacity-60">{toolActivity ? `ðŸ” ${toolActivity}â€¦` : 'Thinkingâ€¦'}</span>
               ) : null}
               {m.role === 'owner' && m.attachments ? <SentAttachmentChips chips={m.attachments} /> : null}
               {m.role === 'assistant' && m.status === 'interrupted' ? (
-                <p className="mt-1 text-[11px] text-[var(--muted)]">Interrupted — partial reply, kept for history only.</p>
+                <p className="mt-1 text-[11px] text-[var(--muted)]">Interrupted â€” partial reply, kept for history only.</p>
               ) : null}
 
               {m.cards?.map((raw, i) => {
@@ -1446,13 +1459,13 @@ export function OpsChatClient({
                       p.kind === 'accuratebids_invoice' ||
                       p.kind === 'accuratebids_send' ||
                       p.kind === 'accuratebids_contact_patch') ? (
-                      // AccurateBids: show the executor's REAL outcome — never a green ✓ for a blocked / failed / unconfirmed send.
+                      // AccurateBids: show the executor's REAL outcome â€” never a green âœ“ for a blocked / failed / unconfirmed send.
                       <div className="flex flex-col gap-1">
                         {result?.outcome === 'succeeded' ? (
                           <p className="text-sm text-[var(--success,#6bbf73)]">{doneLabel(p)}</p>
                         ) : (
                           <p className="text-sm text-[var(--danger,#c37474)]">
-                            {result?.outcome === 'ambiguous' ? '⚠ Outcome unconfirmed — check AccurateBids before retrying.' : '✗ Not completed.'}
+                            {result?.outcome === 'ambiguous' ? 'âš  Outcome unconfirmed â€” check AccurateBids before retrying.' : 'âœ— Not completed.'}
                           </p>
                         )}
                         {result?.message ? <p className="text-xs text-[var(--muted)]">{result.message}</p> : null}
@@ -1497,8 +1510,8 @@ export function OpsChatClient({
                             ) : null}
                             <span>
                               Run {result?.runId ?? p.runId}
-                              {result?.attempt ? ` · attempt ${result.attempt}` : ''}
-                              {result?.runState ? ` · ${result.runState}` : ''}
+                              {result?.attempt ? ` Â· attempt ${result.attempt}` : ''}
+                              {result?.runState ? ` Â· ${result.runState}` : ''}
                             </span>
                           </div>
                         ) : p.kind === 'github_revert' ? (
@@ -1508,7 +1521,7 @@ export function OpsChatClient({
                                 {result.prUrl}
                               </a>
                             ) : null}
-                            <span>Reverts <span className="font-mono">{p.targetSha.slice(0, 10)}</span> → <span className="font-mono">{p.expectedBaseBranch}</span></span>
+                            <span>Reverts <span className="font-mono">{p.targetSha.slice(0, 10)}</span> â†’ <span className="font-mono">{p.expectedBaseBranch}</span></span>
                             {result?.revertCommitSha ? (
                               <span>Revert commit: <span className="font-mono">{result.revertCommitSha.slice(0, 10)}</span></span>
                             ) : null}
@@ -1516,8 +1529,8 @@ export function OpsChatClient({
                         ) : p.kind === 'supabase_deploy' ? (
                           <div className="flex flex-col gap-0.5 text-xs text-[var(--muted)]">
                             <span>
-                              {p.functionSlug} → project {p.projectRef}
-                              {result?.version != null ? ` · version ${result.version}` : ''}
+                              {p.functionSlug} â†’ project {p.projectRef}
+                              {result?.version != null ? ` Â· version ${result.version}` : ''}
                             </span>
                             <span>
                               from <span className="font-mono">{p.sourceRepo}@{p.sourceSha.slice(0, 7)}</span>
@@ -1528,7 +1541,7 @@ export function OpsChatClient({
                           </div>
                         ) : p.kind === 'vercel_mutation' ? (
                           <div className="flex flex-col gap-0.5 text-xs text-[var(--muted)]">
-                            <span>{p.operation} · {p.vercelProjectId}</span>
+                            <span>{p.operation} Â· {p.vercelProjectId}</span>
                             {result?.newDeploymentId ? (
                               <span>New deployment: <span className="font-mono">{result.newDeploymentId}</span> (production unchanged)</span>
                             ) : null}
@@ -1542,10 +1555,10 @@ export function OpsChatClient({
                         ) : null}
                       </div>
                     ) : card.state === 'cancelled' ? (
-                      <p className="text-sm text-[var(--muted)]">Cancelled — nothing was changed.</p>
+                      <p className="text-sm text-[var(--muted)]">Cancelled â€” nothing was changed.</p>
                     ) : card.state === 'stale' ? (
                       <p className="text-sm text-[var(--muted)]">
-                        No longer valid — {card.error ?? 'things changed since this was proposed'}. Ask Ops Chat for a fresh proposal.
+                        No longer valid â€” {card.error ?? 'things changed since this was proposed'}. Ask Ops Chat for a fresh proposal.
                       </p>
                     ) : card.state === 'unrecorded' || card.state === 'conflict' ? (
                       <div className="flex flex-col gap-1">
@@ -1578,7 +1591,7 @@ export function OpsChatClient({
                             {p.note ? <p className="mt-1 text-xs text-[var(--muted)]">Note: {p.note}</p> : null}
                             {p.decision === 'rejected' && !p.note ? (
                               <p className="mt-1 text-xs text-[var(--danger,#c37474)]">
-                                A rejection needs a short rationale — ask Ops Chat to add one.
+                                A rejection needs a short rationale â€” ask Ops Chat to add one.
                               </p>
                             ) : null}
                           </>
@@ -1598,7 +1611,7 @@ export function OpsChatClient({
                             </p>
                             {p.reviewerAgentId === null ? (
                               <p className="mt-1 text-xs text-[var(--warning,#d9a441)]">
-                                No reviewer in this workspace — the result will be an UNREVIEWED DRAFT (not final).
+                                No reviewer in this workspace â€” the result will be an UNREVIEWED DRAFT (not final).
                               </p>
                             ) : null}
                           </>
@@ -1621,7 +1634,7 @@ export function OpsChatClient({
                                 {p.answers.map((a) => (
                                   <li key={a.questionId}>
                                     <span className="text-[var(--muted)]">{a.question}</span>
-                                    <span className="whitespace-pre-wrap"> → {a.answer}</span>
+                                    <span className="whitespace-pre-wrap"> â†’ {a.answer}</span>
                                   </li>
                                 ))}
                               </ul>
@@ -1660,57 +1673,57 @@ export function OpsChatClient({
                           <div className="mt-1 flex flex-col gap-0.5 text-sm">
                             <p className="font-semibold">{p.title}</p>
                             <p className="text-xs text-[var(--muted)]">
-                              {p.repo} · <span className="font-mono">{p.branch}</span> → <span className="font-mono">{p.baseBranch}</span>
+                              {p.repo} Â· <span className="font-mono">{p.branch}</span> â†’ <span className="font-mono">{p.baseBranch}</span>
                             </p>
                             <p className="text-xs text-[var(--muted)]">
                               {p.files.length} file{p.files.length === 1 ? '' : 's'}: <span className="font-mono">{p.files.map((f) => f.path).join(', ')}</span>
                             </p>
                             <p className="mt-1 text-xs text-[var(--muted)]">
-                              Risk: {p.riskClass.replace(/_/g, ' ')} · Side effect: opens a pull request (no merge). Rollback: close the PR / delete the branch — the default branch is never written.
+                              Risk: {p.riskClass.replace(/_/g, ' ')} Â· Side effect: opens a pull request (no merge). Rollback: close the PR / delete the branch â€” the default branch is never written.
                             </p>
                           </div>
                         ) : p.kind === 'github_merge' ? (
                           <div className="mt-1 flex flex-col gap-0.5 text-sm">
                             <p className="font-semibold">Merge pull request #{p.prNumber}</p>
                             <p className="text-xs text-[var(--muted)]">
-                              {p.repo} · PR #{p.prNumber} @ <span className="font-mono">{p.expectedHeadSha.slice(0, 7)}</span> → <span className="font-mono">{p.expectedBaseBranch}</span> · {p.mergeMethod}
+                              {p.repo} Â· PR #{p.prNumber} @ <span className="font-mono">{p.expectedHeadSha.slice(0, 7)}</span> â†’ <span className="font-mono">{p.expectedBaseBranch}</span> Â· {p.mergeMethod}
                             </p>
                             <p className="mt-1 text-xs text-[var(--muted)]">
-                              Risk: {p.riskClass.replace(/_/g, ' ')} · Side effect: lands PR #{p.prNumber} into {p.expectedBaseBranch} (refused unless open, non-draft, exact head, green CI). Rollback: revert the merge commit. Recovery: a server error mid-merge is marked ambiguous for reconciliation — never auto-retried.
+                              Risk: {p.riskClass.replace(/_/g, ' ')} Â· Side effect: lands PR #{p.prNumber} into {p.expectedBaseBranch} (refused unless open, non-draft, exact head, green CI). Rollback: revert the merge commit. Recovery: a server error mid-merge is marked ambiguous for reconciliation â€” never auto-retried.
                             </p>
                           </div>
                         ) : p.kind === 'github_rerun' ? (
                           <div className="mt-1 flex flex-col gap-0.5 text-sm">
-                            <p className="font-semibold">Re-run failed jobs — run {p.runId}</p>
+                            <p className="font-semibold">Re-run failed jobs â€” run {p.runId}</p>
                             <p className="text-xs text-[var(--muted)]">
-                              {p.repo} · run {p.runId} · attempt {p.expectedRunAttempt} @ <span className="font-mono">{p.expectedHeadSha.slice(0, 7)}</span>
+                              {p.repo} Â· run {p.runId} Â· attempt {p.expectedRunAttempt} @ <span className="font-mono">{p.expectedHeadSha.slice(0, 7)}</span>
                             </p>
                             <p className="mt-1 text-xs text-[var(--muted)]">
-                              Risk: {p.riskClass.replace(/_/g, ' ')} · Side effect: starts a fresh CI attempt of the run&apos;s failed jobs (no repo-content change; refused unless the run is completed + failed). Rollback: re-running is idempotent — nothing to undo. Recovery: a server error mid-request is marked ambiguous for reconciliation, never auto-retried.
+                              Risk: {p.riskClass.replace(/_/g, ' ')} Â· Side effect: starts a fresh CI attempt of the run&apos;s failed jobs (no repo-content change; refused unless the run is completed + failed). Rollback: re-running is idempotent â€” nothing to undo. Recovery: a server error mid-request is marked ambiguous for reconciliation, never auto-retried.
                             </p>
                           </div>
                         ) : p.kind === 'github_revert' ? (
                           <div className="mt-1 flex flex-col gap-0.5 text-sm">
                             <p className="font-semibold">Revert merged change {p.targetSha.slice(0, 7)}</p>
                             <p className="text-xs text-[var(--muted)]">
-                              {p.repo} · reverts <span className="font-mono">{p.targetSha.slice(0, 7)}</span> · new branch <span className="font-mono">{p.revertBranch}</span> → <span className="font-mono">{p.expectedBaseBranch}</span> @ <span className="font-mono">{p.expectedBaseHeadSha.slice(0, 7)}</span>
+                              {p.repo} Â· reverts <span className="font-mono">{p.targetSha.slice(0, 7)}</span> Â· new branch <span className="font-mono">{p.revertBranch}</span> â†’ <span className="font-mono">{p.expectedBaseBranch}</span> @ <span className="font-mono">{p.expectedBaseHeadSha.slice(0, 7)}</span>
                             </p>
                             <p className="mt-1 text-xs text-[var(--muted)]">
-                              Risk: {p.riskClass.replace(/_/g, ' ')} · Side effect: opens a pull request that applies the exact inverse of {p.targetSha.slice(0, 7)} on a NEW branch — the default branch is never written (no merge). Refused if the base head moved, the target is unreachable, the change conflicts with later edits (no 3-way merge), it is already reverted, or it touches non-file entries. Rollback: close the PR / delete the branch. Recovery: a branch-created-but-PR-failed outcome is marked ambiguous for reconciliation, never auto-retried.
+                              Risk: {p.riskClass.replace(/_/g, ' ')} Â· Side effect: opens a pull request that applies the exact inverse of {p.targetSha.slice(0, 7)} on a NEW branch â€” the default branch is never written (no merge). Refused if the base head moved, the target is unreachable, the change conflicts with later edits (no 3-way merge), it is already reverted, or it touches non-file entries. Rollback: close the PR / delete the branch. Recovery: a branch-created-but-PR-failed outcome is marked ambiguous for reconciliation, never auto-retried.
                             </p>
                           </div>
                         ) : p.kind === 'supabase_deploy' ? (
                           <div className="mt-1 flex flex-col gap-0.5 text-sm">
-                            <p className="font-semibold">Deploy edge function “{p.functionSlug}”</p>
+                            <p className="font-semibold">Deploy edge function â€œ{p.functionSlug}â€</p>
                             <p className="text-xs text-[var(--muted)]">
-                              project {p.projectRef} · from <span className="font-mono">{p.sourceRepo}@{p.sourceSha.slice(0, 7)}</span> · <span className="font-mono">{p.sourcePath}</span>
+                              project {p.projectRef} Â· from <span className="font-mono">{p.sourceRepo}@{p.sourceSha.slice(0, 7)}</span> Â· <span className="font-mono">{p.sourcePath}</span>
                             </p>
                             <p className="text-xs text-[var(--muted)]">
                               entrypoint <span className="font-mono">{p.entrypointPath}</span>
-                              {p.importMapPath ? <> · import map <span className="font-mono">{p.importMapPath}</span></> : null} · verify_jwt {p.verifyJwt ? 'on' : 'off'}
+                              {p.importMapPath ? <> Â· import map <span className="font-mono">{p.importMapPath}</span></> : null} Â· verify_jwt {p.verifyJwt ? 'on' : 'off'}
                             </p>
                             <p className="mt-1 text-xs text-[var(--muted)]">
-                              Risk: {p.riskClass.replace(/_/g, ' ')} · Side effect: deploys the function&apos;s exact bytes at that commit SHA to the live project (refused unless the project + repo are linked, the source path has files, and the entrypoint is present). Rollback: redeploy the prior source SHA. Recovery: a server error mid-deploy is marked ambiguous for reconciliation, never auto-retried.
+                              Risk: {p.riskClass.replace(/_/g, ' ')} Â· Side effect: deploys the function&apos;s exact bytes at that commit SHA to the live project (refused unless the project + repo are linked, the source path has files, and the entrypoint is present). Rollback: redeploy the prior source SHA. Recovery: a server error mid-deploy is marked ambiguous for reconciliation, never auto-retried.
                             </p>
                           </div>
                         ) : p.kind === 'accuratebids_quote' ||
@@ -1723,9 +1736,9 @@ export function OpsChatClient({
                             {p.content ? <ApprovalContentBlock content={p.content} /> : null}
                             <p className="mt-1 text-xs text-[var(--muted)]">
                               {p.kind === 'accuratebids_contact_patch'
-                                ? "Overwrites the customer's email and/or phone on that DRAFT quote — whatever is on it now is replaced, and the Hub cannot show you the current value. Nothing is emailed and the quote stays a draft. Already sent? AccurateBids will refuse it."
+                                ? "Overwrites the customer's email and/or phone on that DRAFT quote â€” whatever is on it now is replaced, and the Hub cannot show you the current value. Nothing is emailed and the quote stays a draft. Already sent? AccurateBids will refuse it."
                                 : p.kind === 'accuratebids_send'
-                                ? 'Emails the customer through AccurateBids (its own email with the pay / approve link). Sent at most once — a retry never emails twice.'
+                                ? 'Emails the customer through AccurateBids (its own email with the pay / approve link). Sent at most once â€” a retry never emails twice.'
                                 : p.kind === 'accuratebids_invoice'
                                   ? 'Creates a real unpaid invoice in your AccurateBids account. It is NOT emailed to the customer until you confirm a send. A quote can only be invoiced once.'
                                   : 'Creates a DRAFT quote in your AccurateBids account. Nothing goes to the customer until you send it.'}
@@ -1734,19 +1747,19 @@ export function OpsChatClient({
                         ) : p.kind === 'vercel_mutation' ? (
                           <div className="mt-1 flex flex-col gap-0.5 text-sm">
                             <p className="font-semibold">
-                              Vercel {p.operation} — {p.vercelProjectId}
+                              Vercel {p.operation} â€” {p.vercelProjectId}
                             </p>
                             {p.operation === 'redeploy' ? (
                               <p className="text-xs text-[var(--muted)]">
-                                from deployment <span className="font-mono">{p.sourceDeploymentId}</span> @ <span className="font-mono">{(p.expectedSourceSha ?? '').slice(0, 7)}</span> · creates a NEW non-production deployment
+                                from deployment <span className="font-mono">{p.sourceDeploymentId}</span> @ <span className="font-mono">{(p.expectedSourceSha ?? '').slice(0, 7)}</span> Â· creates a NEW non-production deployment
                               </p>
                             ) : (
                               <p className="text-xs text-[var(--muted)]">
-                                to deployment <span className="font-mono">{p.targetDeploymentId}</span> @ <span className="font-mono">{(p.expectedTargetSha ?? '').slice(0, 7)}</span> · replacing production <span className="font-mono">{p.expectedCurrentProductionDeploymentId}</span>
+                                to deployment <span className="font-mono">{p.targetDeploymentId}</span> @ <span className="font-mono">{(p.expectedTargetSha ?? '').slice(0, 7)}</span> Â· replacing production <span className="font-mono">{p.expectedCurrentProductionDeploymentId}</span>
                               </p>
                             )}
                             <p className="mt-1 text-xs text-[var(--muted)]">
-                              Risk: {p.riskClass.replace(/_/g, ' ')} · Side effect:{' '}
+                              Risk: {p.riskClass.replace(/_/g, ' ')} Â· Side effect:{' '}
                               {p.operation === 'redeploy'
                                 ? 'creates a new deployment from the exact source (refused unless the source is READY and the SHA matches); production traffic is NOT changed.'
                                 : `moves PRODUCTION traffic to the exact target (refused unless it is READY, the SHA matches, and production has not moved since review). Rollback: ${p.operation === 'promote' ? 'promote/rollback the previous deployment back' : 'roll forward to the prior deployment'}.`}{' '}
@@ -1767,7 +1780,7 @@ export function OpsChatClient({
                                 onClick={() => void act(m.id, i, 'confirm')}
                                 className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-[#0b0e14] hover:bg-[var(--accent-strong)] disabled:opacity-50"
                               >
-                                {card.state === 'confirming' ? 'Working…' : confirmLabel(p)}
+                                {card.state === 'confirming' ? 'Workingâ€¦' : confirmLabel(p)}
                               </button>
                               <button
                                 type="button"
@@ -1780,7 +1793,7 @@ export function OpsChatClient({
                             </div>
                             {card.state === 'pending' && !card.proposalId ? (
                               <p className="mt-1 text-[11px] text-[var(--muted)]">
-                                {streaming ? 'Saving…' : 'This card was not saved and cannot be confirmed — ask again for a fresh one.'}
+                                {streaming ? 'Savingâ€¦' : 'This card was not saved and cannot be confirmed â€” ask again for a fresh one.'}
                               </p>
                             ) : null}
                           </>
@@ -1815,7 +1828,7 @@ export function OpsChatClient({
             onClick={jumpToLatest}
             className="pointer-events-auto absolute bottom-1 right-2 rounded-full border border-[var(--border)] bg-[var(--surface-raised,rgba(120,160,255,0.12))] px-3 py-1 text-xs shadow hover:opacity-80"
           >
-            ↓ Jump to latest{streaming ? ' (still answering)' : ''}
+            â†“ Jump to latest{streaming ? ' (still answering)' : ''}
           </button>
         </div>
       ) : null}
@@ -1823,9 +1836,9 @@ export function OpsChatClient({
       {pending ? (
         <div role="status" className="rounded-md border border-[var(--accent)] bg-[var(--surface-raised,rgba(120,160,255,0.06))] p-3">
           <p className="text-sm font-semibold">This conversation has an unfinished message.</p>
-          <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs text-[var(--muted)]">“{pending.content}”</p>
+          <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs text-[var(--muted)]">â€œ{pending.content}â€</p>
           <p className="mt-1 text-xs text-[var(--muted)]">
-            It never got a saved reply. Resume re-sends exactly this message — it shows the reply if one was saved
+            It never got a saved reply. Resume re-sends exactly this message â€” it shows the reply if one was saved
             meanwhile, otherwise it runs now (uses Anthropic). New messages are paused until it finishes.
           </p>
           <button
@@ -1834,7 +1847,7 @@ export function OpsChatClient({
             onClick={() => void resume()}
             className="mt-2 rounded-md bg-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-[#0b0e14] hover:bg-[var(--accent-strong)] disabled:opacity-50"
           >
-            {streaming ? 'Resuming…' : 'Resume message'}
+            {streaming ? 'Resumingâ€¦' : 'Resume message'}
           </button>
         </div>
       ) : null}
@@ -1882,7 +1895,7 @@ export function OpsChatClient({
           onChange={(e) => setInput(e.target.value)}
           rows={2}
           maxLength={OPS_CHAT_MAX_MESSAGE_CHARS}
-          placeholder={pending ? 'Resume the unfinished message above to continue…' : 'Ask, answer, approve, or start work — all from here…'}
+          placeholder={pending ? 'Resume the unfinished message above to continueâ€¦' : 'Ask, answer, approve, or start work â€” all from hereâ€¦'}
           className="max-h-80 min-h-[3.5rem] w-full resize-none overflow-y-auto rounded border border-[var(--border)] bg-transparent p-2.5 text-sm leading-relaxed"
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -1912,7 +1925,7 @@ export function OpsChatClient({
               onClick={() => fileInputRef.current?.click()}
               className="rounded border border-[var(--border)] px-2 py-1 text-sm hover:opacity-80 disabled:opacity-40"
             >
-              📎
+              ðŸ“Ž
             </button>
             <input
               ref={cameraInputRef}
@@ -1935,7 +1948,7 @@ export function OpsChatClient({
               onClick={() => cameraInputRef.current?.click()}
               className="rounded border border-[var(--border)] px-2 py-1 text-sm hover:opacity-80 disabled:opacity-40"
             >
-              📷
+              ðŸ“·
             </button>
             {dictation.supported ? (
               <button
@@ -1943,12 +1956,12 @@ export function OpsChatClient({
                 data-testid="voice-dictate"
                 aria-label={dictation.listening ? 'Stop dictating' : 'Dictate a message'}
                 aria-pressed={dictation.listening}
-                title="Speak your message into the box — you still press Send"
+                title="Speak your message into the box â€” you still press Send"
                 disabled={streaming || !!pending || handsFree}
                 onClick={dictation.toggle}
                 className={`rounded border border-[var(--border)] px-2 py-1 text-sm hover:opacity-80 disabled:opacity-40 ${dictation.listening ? 'bg-[var(--danger,#c37474)] text-white' : ''}`}
               >
-                🎤
+                ðŸŽ¤
               </button>
             ) : null}
             {talk.supported ? (
@@ -1961,7 +1974,7 @@ export function OpsChatClient({
                 onClick={() => (handsFree ? stopHandsFree() : startHandsFree())}
                 className={`rounded border border-[var(--border)] px-2 py-1 text-sm hover:opacity-80 disabled:opacity-40 ${handsFree ? 'bg-[var(--accent)] text-white' : ''}`}
               >
-                {handsFree ? '■ Stop talking' : '🗣 Talk'}
+                {handsFree ? 'â–  Stop talking' : 'ðŸ—£ Talk'}
               </button>
             ) : null}
             {streaming ? (
@@ -1973,22 +1986,22 @@ export function OpsChatClient({
                 onClick={stopAnswer}
                 className="rounded border border-[var(--danger,#c37474)] px-2 py-1 text-sm text-[var(--danger,#c37474)] hover:opacity-80"
               >
-                ■ Stop
+                â–  Stop
               </button>
             ) : null}
             <span className="text-xs opacity-50">
               {handsFree
                 ? talk.listening
-                  ? 'Listening… a 3-second pause sends it'
+                  ? 'Listeningâ€¦ a 3-second pause sends it'
                   : streaming
-                    ? 'Answering…'
-                    : 'Speaking the reply…'
-                : 'Enter to send · Shift+Enter for a new line'}
+                    ? 'Answeringâ€¦'
+                    : 'Speaking the replyâ€¦'
+                : 'Enter to send Â· Shift+Enter for a new line'}
             </span>
             {input.length >= OPS_CHAT_MESSAGE_COUNTER_FROM ? (
               <span data-testid="message-length" className="text-xs opacity-60">
                 {input.length.toLocaleString()} / {OPS_CHAT_MAX_MESSAGE_CHARS.toLocaleString()} characters
-                {input.length >= OPS_CHAT_MAX_MESSAGE_CHARS ? ' — attach longer text as a file' : ''}
+                {input.length >= OPS_CHAT_MAX_MESSAGE_CHARS ? ' â€” attach longer text as a file' : ''}
               </span>
             ) : null}
           </div>
@@ -1997,7 +2010,7 @@ export function OpsChatClient({
             disabled={streaming || !!pending || uploading || (input.trim().length === 0 && readyFiles.length === 0)}
             className="rounded border border-[var(--border)] px-4 py-1.5 text-sm hover:opacity-80 disabled:opacity-40"
           >
-            {streaming ? 'Answering…' : 'Send'}
+            {streaming ? 'Answeringâ€¦' : 'Send'}
           </button>
         </div>
       </form>

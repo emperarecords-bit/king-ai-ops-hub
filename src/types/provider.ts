@@ -29,6 +29,7 @@ export interface TurnImage {
 
 /** A PDF document the owner attached to a user turn (Ops Chat). Sent natively to adapters that support PDFs (Anthropic). */
 export interface TurnDocument {
+  readonly filename?: string;
   readonly mediaType: 'application/pdf';
   readonly dataBase64: string;
 }

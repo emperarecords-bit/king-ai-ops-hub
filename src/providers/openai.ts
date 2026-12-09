@@ -8,6 +8,7 @@ import {
   type ModelDescriptor,
   ProviderError,
   type TokenUsage,
+  type Turn,
 } from '@/types/provider';
 import { costForUsage, modelsForProvider } from './pricing';
 
@@ -16,6 +17,32 @@ import { costForUsage, modelsForProvider } from './pricing';
  * Besides openai-compatible.ts (which reuses the SDK as an HTTP client for
  * compat vendors), the ONLY file that may import the `openai` package.
  */
+function toOpenAIMessage(t: Turn): OpenAI.Chat.Completions.ChatCompletionMessageParam {
+  if (t.role !== 'user' || (!t.images?.length && !t.documents?.length)) {
+    return { role: t.role, content: t.content };
+  }
+  const parts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [];
+  for (const doc of t.documents ?? []) {
+    parts.push({
+      type: 'file',
+      file: {
+        filename: doc.filename ?? 'document.pdf',
+        file_data: `data:${doc.mediaType};base64,${doc.dataBase64}`,
+      },
+    });
+  }
+  for (const img of t.images ?? []) {
+    parts.push({
+      type: 'image_url',
+      image_url: { url: `data:${img.mediaType};base64,${img.dataBase64}` },
+    });
+  }
+  if (t.content) {
+    parts.push({ type: 'text', text: t.content });
+  }
+  return { role: 'user', content: parts };
+}
+
 export class OpenAIProvider implements AIProvider {
   readonly id = 'openai' as const;
   readonly authoritativeNotExecuted = { support: 'unsupported' } as const;
@@ -65,7 +92,7 @@ export class OpenAIProvider implements AIProvider {
             model: request.model,
             messages: [
               { role: 'system', content: request.system },
-              ...request.turns.map((t) => ({ role: t.role, content: t.content })),
+              ...request.turns.map(toOpenAIMessage),
             ],
             ...(withTemperature ? { temperature: request.temperature } : {}),
             max_completion_tokens: request.maxOutputTokens,
@@ -114,7 +141,7 @@ export class OpenAIProvider implements AIProvider {
             model: request.model,
             messages: [
               { role: 'system', content: request.system },
-              ...request.turns.map((t) => ({ role: t.role, content: t.content })),
+              ...request.turns.map(toOpenAIMessage),
             ],
             ...(withTemperature ? { temperature: request.temperature } : {}),
             max_completion_tokens: request.maxOutputTokens,
