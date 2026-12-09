@@ -1,3 +1,4 @@
+import { KINEMA_HOST_CAPABILITIES_OFF } from './host-transport-contract';
 import { sql } from 'drizzle-orm';
 
 import { getDb } from '@/db/client';
@@ -116,7 +117,27 @@ export class PostgresKinemaHostCredentialStore implements KinemaHostCredentialSt
       ? JSON.parse(row.stored_response) as KinemaHubResponse
       : row.stored_response;
     if (!response) return { outcome: 'rejected', reasonCode: 'request_conflict' };
-    return { outcome: row.outcome, response };
+    return {
+      outcome: row.outcome,
+      response: {
+        protocolVersion: response.protocolVersion,
+        bridgeId: response.bridgeId,
+        workspaceKey: response.workspaceKey,
+        requestId: response.requestId,
+        receiptId: response.receiptId,
+        acceptedSequence: response.acceptedSequence,
+        receivedAt: response.receivedAt,
+        disposition: response.disposition,
+        reasonCode: response.reasonCode,
+        controlVersion: response.controlVersion,
+        minimumHostVersion: response.minimumHostVersion,
+        maximumHostVersion: response.maximumHostVersion,
+        pollAfterMs: response.pollAfterMs,
+        capabilities: KINEMA_HOST_CAPABILITIES_OFF,
+        jobs: [],
+        receiptSha256: response.receiptSha256,
+      },
+    };
   }
 
   async appendHubAudit(entry: KinemaHubAuditEntry): Promise<void> {
