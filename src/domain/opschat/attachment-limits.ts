@@ -20,6 +20,10 @@ export const ATTACHMENT_LIMITS = {
   readChunkChars: 8_000,
   /** Filename length kept (chars). */
   maxFilenameChars: 200,
+  /** Max pages in a single PDF sent visually as a native document block. */
+  maxVisualPdfPages: 30,
+  /** Max combined raw PDF bytes sent visually on one turn (stays under provider 32 MB cap). */
+  maxVisualPdfTotalBytes: 20 * 1024 * 1024,
 } as const;
 
 export type AttachmentKind = 'pdf' | 'docx' | 'xlsx' | 'csv' | 'text' | 'markdown' | 'image';

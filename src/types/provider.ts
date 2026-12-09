@@ -27,12 +27,20 @@ export interface TurnImage {
   readonly dataBase64: string;
 }
 
+/** A PDF document the owner attached to a user turn (Ops Chat). Sent natively to adapters that support PDFs (Anthropic). */
+export interface TurnDocument {
+  readonly mediaType: 'application/pdf';
+  readonly dataBase64: string;
+}
+
 export interface Turn {
   readonly role: TurnRole;
   readonly content: string;
   /** Optional images for a USER turn. Only adapters that support image input map them (Anthropic);
    *  `content` stays the authoritative text, so run hashing and text-only adapters are unaffected. */
   readonly images?: readonly TurnImage[];
+  /** Optional PDF documents for a USER turn. Mapped by adapters that support native PDF input (Anthropic). */
+  readonly documents?: readonly TurnDocument[];
 }
 
 export interface AgentRequest {

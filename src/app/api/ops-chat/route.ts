@@ -30,7 +30,7 @@ import { conversationContextSection } from '@/domain/opschat/conversation-contin
 import { type LinkedRunView } from '@/domain/opschat/linked-run-view';
 import { tryClaimConversation, tryClaimTurn, type TurnClaim } from '@/domain/opschat/turn-claim';
 import { recordOpsChatUsage } from '@/domain/opschat/usage';
-import { type ToolLoopEvent, type Turn, type TurnImage } from '@/types/provider';
+import { type ToolLoopEvent, type Turn, type TurnDocument, type TurnImage } from '@/types/provider';
 import { ATTACHMENT_LIMITS } from '@/domain/opschat/attachment-limits';
 import { decoratePromptTurns } from '@/domain/opschat/attachment-policy';
 import { getAttachmentSummary, linkAttachmentsToMessage, promptAttachmentsForMessages } from '@/domain/opschat/attachments';
@@ -50,8 +50,17 @@ async function buildAttachmentAwareTurns(userId: string, conversationId: string,
   const ownerIds = turns.filter((t) => t.role === 'user' && t.ownerMessageId).map((t) => t.ownerMessageId!);
   const byOwner = await withUser({ userId }, (tx) => promptAttachmentsForMessages(tx, userId, conversationId, ownerIds));
   const decorated = decoratePromptTurns(turns, byOwner, ownerMessageId);
-  const currentImages = (byOwner.get(ownerMessageId) ?? []).filter((a) => a.kind === 'image' && a.status === 'ready' && IMAGE_MEDIA_TYPES.has(a.mimeType));
-  if (currentImages.length === 0) return decorated;
+  const currentAtts = byOwner.get(ownerMessageId) ?? [];
+  const currentImages = currentAtts.filter((a) => a.kind === 'image' && a.status === 'ready' && IMAGE_MEDIA_TYPES.has(a.mimeType));
+  const currentPdfs = currentAtts.filter(
+    (a) =>
+      a.kind === 'pdf' &&
+      a.status === 'ready' &&
+      a.mimeType === 'application/pdf' &&
+      (a.meta.pages ?? 0) <= ATTACHMENT_LIMITS.maxVisualPdfPages,
+  );
+  if (currentImages.length === 0 && currentPdfs.length === 0) return decorated;
+
   const store = await getObjectStore();
   const images: TurnImage[] = [];
   for (const a of currentImages) {
@@ -62,8 +71,33 @@ async function buildAttachmentAwareTurns(userId: string, conversationId: string,
       log.warn('ops-chat attachment image unavailable', { attachmentId: a.id, err });
     }
   }
+
+  const documents: TurnDocument[] = [];
+  let totalPdfBytes = 0;
+  for (const a of currentPdfs) {
+    try {
+      const bytes = await store.get(a.objectKey);
+      if (totalPdfBytes + bytes.byteLength > ATTACHMENT_LIMITS.maxVisualPdfTotalBytes) {
+        log.warn('ops-chat visual pdf skipped (turn byte cap)', { attachmentId: a.id, bytes: bytes.byteLength });
+        continue;
+      }
+      totalPdfBytes += bytes.byteLength;
+      documents.push({ mediaType: 'application/pdf', dataBase64: bytes.toString('base64') });
+    } catch (err) {
+      log.warn('ops-chat attachment pdf unavailable', { attachmentId: a.id, err });
+    }
+  }
+
   const last = decorated.length - 1;
-  return decorated.map((t, i) => (i === last && t.role === 'user' && images.length > 0 ? { ...t, images } : t));
+  return decorated.map((t, i) =>
+    i === last && t.role === 'user' && (images.length > 0 || documents.length > 0)
+      ? {
+          ...t,
+          ...(images.length > 0 ? { images } : {}),
+          ...(documents.length > 0 ? { documents } : {}),
+        }
+      : t,
+  );
 }
 import {
   OPS_CHAT_CONVERSATION_BUSY_MESSAGE,

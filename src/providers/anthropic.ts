@@ -18,12 +18,25 @@ import { costForUsage, modelsForProvider } from './pricing';
 /** A Turn → Anthropic message. A USER turn with images becomes image blocks followed by its text;
  *  everything else stays plain string content (unchanged for every existing caller). */
 export function toMessageParam(t: Turn): Anthropic.MessageParam {
-  if (t.role !== 'user' || !t.images || t.images.length === 0) return { role: t.role, content: t.content };
-  const blocks: Anthropic.ContentBlockParam[] = t.images.map((img) => ({
-    type: 'image',
-    source: { type: 'base64', media_type: img.mediaType, data: img.dataBase64 },
-  }));
-  blocks.push({ type: 'text', text: t.content.length > 0 ? t.content : '(image attached)' });
+  const hasImages = t.role === 'user' && !!t.images && t.images.length > 0;
+  const hasDocs = t.role === 'user' && !!t.documents && t.documents.length > 0;
+  if (!hasImages && !hasDocs) return { role: t.role, content: t.content };
+
+  const blocks: Anthropic.ContentBlockParam[] = [];
+  for (const doc of t.documents ?? []) {
+    blocks.push({
+      type: 'document',
+      source: { type: 'base64', media_type: doc.mediaType, data: doc.dataBase64 },
+    });
+  }
+  for (const img of t.images ?? []) {
+    blocks.push({
+      type: 'image',
+      source: { type: 'base64', media_type: img.mediaType, data: img.dataBase64 },
+    });
+  }
+  const fallback = hasDocs ? '(document attached)' : '(image attached)';
+  blocks.push({ type: 'text', text: t.content.length > 0 ? t.content : fallback });
   return { role: 'user', content: blocks };
 }
 
