@@ -2012,6 +2012,7 @@ begin
 end
 $$;
 grant usage, create on schema app to kinema_bridge_gateway;
+grant usage on schema public to kinema_bridge_gateway;
 
 do $$
 begin
