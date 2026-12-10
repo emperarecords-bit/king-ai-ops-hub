@@ -23,6 +23,8 @@ const h = vi.hoisted(() => {
     buildPulse: vi.fn(),
     consumeRateLimit: vi.fn(),
     runCouncil: vi.fn(),
+    getPromptAttachment: vi.fn(),
+    storeGet: vi.fn(),
     CouncilUnavailableError,
   };
 });
@@ -41,6 +43,8 @@ vi.mock('@/domain/opschat/council', () => ({
   COUNCIL_HEARTBEAT_MS: 10_000,
 }));
 vi.mock('@/domain/usage/rate-limit', () => ({ consumeRateLimit: h.consumeRateLimit }));
+vi.mock('@/domain/opschat/attachments', () => ({ getPromptAttachment: h.getPromptAttachment }));
+vi.mock('@/domain/documents/object-store', () => ({ getObjectStore: async () => ({ get: h.storeGet }) }));
 vi.mock('@/db/client', () => ({ getDb: () => ({ transaction: (fn: (tx: unknown) => unknown) => fn({}) }) }));
 vi.mock('@/lib/env.server', () => ({ serverEnv: () => ({ RATE_LIMIT_RUNS_PER_MINUTE: 10 }) }));
 vi.mock('@/lib/log', () => ({ log: { error: vi.fn(), info: vi.fn(), warn: vi.fn() } }));
@@ -80,6 +84,7 @@ beforeEach(() => {
   h.buildPulse.mockResolvedValue({});
   h.consumeRateLimit.mockResolvedValue(undefined);
   h.runCouncil.mockResolvedValue(COUNCIL_RESULT);
+  h.getPromptAttachment.mockResolvedValue(null);
 });
 
 describe('POST /api/ops-chat/council — auth gate', () => {
@@ -218,5 +223,109 @@ describe('POST /api/ops-chat/council — results and safe failure', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('POST /api/ops-chat/council — multimodal attachment forwarding', () => {
+  it('loads owner-scoped ready PDF and image attachments and forwards them to runCouncil', async () => {
+    h.getPromptAttachment
+      .mockResolvedValueOnce({
+        id: 'att-pdf',
+        filename: 'sheet-A1.pdf',
+        kind: 'pdf',
+        mimeType: 'application/pdf',
+        status: 'ready',
+        objectKey: 'uploads/sheet-A1.pdf',
+        meta: { pages: 4 },
+      })
+      .mockResolvedValueOnce({
+        id: 'att-img',
+        filename: 'site-photo.png',
+        kind: 'image',
+        mimeType: 'image/png',
+        status: 'ready',
+        objectKey: 'uploads/site-photo.png',
+        meta: {},
+      });
+    h.storeGet
+      .mockResolvedValueOnce(Buffer.from('IMG_BYTES'))
+      .mockResolvedValueOnce(Buffer.from('PDF_BYTES'));
+
+    const res = await call({ ...GOOD, attachmentIds: ['att-pdf', 'att-img'] });
+    expect(res.status).toBe(200);
+    expect(h.getPromptAttachment).toHaveBeenCalledWith(expect.anything(), 'u1', 'att-pdf');
+    expect(h.getPromptAttachment).toHaveBeenCalledWith(expect.anything(), 'u1', 'att-img');
+
+    const arg = h.runCouncil.mock.calls[0]![0] as {
+      images?: Array<{ mediaType: string; dataBase64: string }>;
+      documents?: Array<{ filename?: string; mediaType: string; dataBase64: string }>;
+    };
+    expect(arg.images).toEqual([
+      { mediaType: 'image/png', dataBase64: Buffer.from('IMG_BYTES').toString('base64') },
+    ]);
+    expect(arg.documents).toEqual([
+      {
+        filename: 'sheet-A1.pdf',
+        mediaType: 'application/pdf',
+        dataBase64: Buffer.from('PDF_BYTES').toString('base64'),
+      },
+    ]);
+  });
+
+  it('skips missing, unready, or over-page-limit attachments without calling object storage', async () => {
+    h.getPromptAttachment
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        id: 'att-pending',
+        filename: 'pending.png',
+        kind: 'image',
+        mimeType: 'image/png',
+        status: 'processing',
+        objectKey: 'uploads/pending.png',
+        meta: {},
+      })
+      .mockResolvedValueOnce({
+        id: 'att-huge-pdf',
+        filename: 'huge.pdf',
+        kind: 'pdf',
+        mimeType: 'application/pdf',
+        status: 'ready',
+        objectKey: 'uploads/huge.pdf',
+        meta: { pages: 999 },
+      });
+
+    const res = await call({ ...GOOD, attachmentIds: ['att-missing', 'att-pending', 'att-huge-pdf'] });
+    expect(res.status).toBe(200);
+    expect(h.storeGet).not.toHaveBeenCalled();
+
+    const arg = h.runCouncil.mock.calls[0]![0] as { images?: unknown; documents?: unknown };
+    expect(arg.images).toBeUndefined();
+    expect(arg.documents).toBeUndefined();
+  });
+
+  it('degrades gracefully when object storage fails to read an attachment', async () => {
+    h.getPromptAttachment.mockResolvedValueOnce({
+      id: 'att-pdf',
+      filename: 'missing-blob.pdf',
+      kind: 'pdf',
+      mimeType: 'application/pdf',
+      status: 'ready',
+      objectKey: 'uploads/missing-blob.pdf',
+      meta: { pages: 2 },
+    });
+    h.storeGet.mockRejectedValueOnce(new Error('storage read failed'));
+
+    const res = await call({ ...GOOD, attachmentIds: ['att-pdf'] });
+    expect(res.status).toBe(200);
+    expect(h.runCouncil).toHaveBeenCalledTimes(1);
+    const arg = h.runCouncil.mock.calls[0]![0] as { documents?: unknown };
+    expect(arg.documents).toBeUndefined();
+  });
+
+  it('rejects more than 10 attachmentIds with 400 and does not run Council', async () => {
+    const tooMany = Array.from({ length: 11 }, (_, i) => `att-${i}`);
+    const res = await call({ ...GOOD, attachmentIds: tooMany });
+    expect(res.status).toBe(400);
+    expect(h.runCouncil).not.toHaveBeenCalled();
   });
 });
