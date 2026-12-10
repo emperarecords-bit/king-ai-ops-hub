@@ -9,7 +9,7 @@ import {
   COUNCIL_QUORUM,
   type CouncilInput,
 } from '@/domain/opschat/council';
-import { type AIProvider, type ProviderId } from '@/types/provider';
+import { type AIProvider, type ProviderId, type Turn, type TurnDocument, type TurnImage } from '@/types/provider';
 
 /**
  * Ops Chat Council domain. Exercises the REAL runCouncil with INJECTED FAKE
@@ -80,10 +80,12 @@ function reviewerExecuteCalls(providers: Partial<Record<ProviderId, AIProvider>>
   }
   return n;
 }
-function allCalls(providers: Partial<Record<ProviderId, AIProvider>>): Array<{ system: string; model: string; maxOutputTokens: number; timeoutMs: number }> {
-  const out: Array<{ system: string; model: string; maxOutputTokens: number; timeoutMs: number }> = [];
+type CapturedReq = { system: string; model: string; maxOutputTokens: number; timeoutMs: number; turns: readonly Turn[] };
+
+function allCalls(providers: Partial<Record<ProviderId, AIProvider>>): CapturedReq[] {
+  const out: CapturedReq[] = [];
   for (const p of Object.values(providers)) {
-    const ex = (p as unknown as { execute: { mock: { calls: Array<[{ system: string; model: string; maxOutputTokens: number; timeoutMs: number }]> } } }).execute;
+    const ex = (p as unknown as { execute: { mock: { calls: Array<[CapturedReq]> } } }).execute;
     for (const [req] of ex.mock.calls) out.push(req);
   }
   return out;
@@ -200,5 +202,41 @@ describe('runCouncil — review-only guarantee (no action capability)', () => {
       'recommendation',
       'risks',
     ]);
+  });
+});
+
+describe('runCouncil — multimodal attachment forwarding', () => {
+  it('forwards images and documents on every reviewer turn and keeps synthesis text-only', async () => {
+    const images: TurnImage[] = [{ mediaType: 'image/png', dataBase64: 'iVBORw0KGgo=' }];
+    const documents: TurnDocument[] = [{ filename: 'sheet-A1.pdf', mediaType: 'application/pdf', dataBase64: 'JVBERi0xLjQ=' }];
+
+    const { getProvider, providers } = makeGetProvider({ anthropic: {}, openai: {} });
+    await runCouncil({ ...INPUT, images, documents }, { getProvider });
+
+    const calls = allCalls(providers);
+    const reviewerCalls = calls.filter((c) => !isSynthesis(c.system));
+    const synthCalls = calls.filter((c) => isSynthesis(c.system));
+
+    expect(reviewerCalls.length).toBe(3);
+    for (const c of reviewerCalls) {
+      expect(c.turns[0]!.images).toEqual(images);
+      expect(c.turns[0]!.documents).toEqual(documents);
+    }
+
+    expect(synthCalls.length).toBe(1);
+    expect(synthCalls[0]!.turns[0]!.images).toBeUndefined();
+    expect(synthCalls[0]!.turns[0]!.documents).toBeUndefined();
+  });
+
+  it('omits images and documents on reviewer turns when none are provided', async () => {
+    const { getProvider, providers } = makeGetProvider({ anthropic: {}, openai: {} });
+    await runCouncil(INPUT, { getProvider });
+
+    const reviewerCalls = allCalls(providers).filter((c) => !isSynthesis(c.system));
+    expect(reviewerCalls.length).toBe(3);
+    for (const c of reviewerCalls) {
+      expect(c.turns[0]!.images).toBeUndefined();
+      expect(c.turns[0]!.documents).toBeUndefined();
+    }
   });
 });
