@@ -1,14 +1,14 @@
-﻿<#
+<#
 .SYNOPSIS
   Automates the gated production deployment for king-ai-ops-hub-prod:
-  pre-flight checks -> image build + digest lookup -> Fly volume snapshot ->
-  GitHub Actions receipt signing -> receipt publication -> Fly.io deploy -> health check.
+  pre-flight checks -> image build + digest lookup -> Fly volume snapshot (with discovery evidence) ->
+  GitHub Actions receipt signing (20 inputs) -> receipt publication (9 inputs) -> Fly.io deploy -> health check.
 
 .EXAMPLE
-  .\scripts\deploy-prod.ps1 -AppliedCount 70 -DryRun
+  .\scripts\deploy-prod.ps1 -AppliedCount 92 -DryRun
 
 .EXAMPLE
-  .\scripts\deploy-prod.ps1 -AppliedCount 70 -VolumeId vol_xxxxxxxx
+  .\scripts\deploy-prod.ps1 -AppliedCount 92
 #>
 [CmdletBinding()]
 param(
@@ -16,9 +16,12 @@ param(
   [int]$AppliedCount,
 
   [string]$App = 'king-ai-ops-hub-prod',
-  [string]$DbApp = 'king-ai-ops-hub-prod-db',
-  [string]$VolumeId = '',
+  [string]$DbApp = 'king-ai-hub-db-prod',
+  [string]$VolumeId = 'vol_vlye16958n6x6ed4',
   [string]$DatabaseSystemIdentifier = '7673854635852591781',
+  [string]$KeyId = 'prod-dbr-2026-08',
+  [ValidateSet('unambiguous-list-diff', 'create-response-id')]
+  [string]$SnapshotDiscoveryMethod = 'unambiguous-list-diff',
   [int]$RetentionDays = 30,
   [int]$ReceiptExpiryHours = 2,
   [switch]$SkipTests,
@@ -34,6 +37,12 @@ function Write-Step([string]$Message) {
 
 function Format-UtcIso([datetime]$Dt) {
   return $Dt.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+}
+
+function Format-UtcIsoFlooredSecond([datetime]$Dt) {
+  $u = $Dt.ToUniversalTime()
+  $floored = New-Object datetime($u.Year, $u.Month, $u.Day, $u.Hour, $u.Minute, $u.Second, [System.DateTimeKind]::Utc)
+  return $floored.ToString('yyyy-MM-ddTHH:mm:ss.000Z')
 }
 
 function New-HexNonce128 {
@@ -53,6 +62,20 @@ function Require-Command([string]$Name) {
   }
 }
 
+function Get-SnapshotIdSetDigest([string[]]$Ids) {
+  $jsonIds = ConvertTo-Json -InputObject @($Ids) -Compress
+  $env:GBACKUP_IDS_JSON = $jsonIds
+  try {
+    $digest = (& npx tsx -e "import { computeSnapshotIdSetDigest } from './scripts/backup/provider-fly-volumes'; const ids = JSON.parse(process.env.GBACKUP_IDS_JSON ?? '[]'); process.stdout.write(computeSnapshotIdSetDigest(ids));").Trim()
+    if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^[0-9a-f]{64}$') {
+      throw "Failed to compute canonical snapshot ID-set digest via provider-fly-volumes.ts (got '$digest')."
+    }
+    return $digest
+  } finally {
+    Remove-Item Env:GBACKUP_IDS_JSON -ErrorAction SilentlyContinue
+  }
+}
+
 function Wait-ForLatestWorkflowRun([string]$WorkflowFile, [datetime]$DispatchedAfterUtc) {
   for ($i = 0; $i -lt 24; $i++) {
     Start-Sleep -Seconds 3
@@ -69,8 +92,13 @@ function Wait-ForLatestWorkflowRun([string]$WorkflowFile, [datetime]$DispatchedA
 Write-Step "Pre-flight checks"
 Require-Command 'git'
 Require-Command 'gh'
+Require-Command 'npx'
 $flyCmd = if (Get-Command 'flyctl' -ErrorAction SilentlyContinue) { 'flyctl' } else { 'fly' }
 Require-Command $flyCmd
+
+if ($App -ne 'king-ai-ops-hub-prod') {
+  throw "Target application MUST be 'king-ai-ops-hub-prod' (got '$App')."
+}
 
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
 if ($branch -ne 'main') {
@@ -88,8 +116,11 @@ $deploymentNonce = New-HexNonce128
 $imageLabel = "prod-$shortSha-$(Get-Date -Format 'yyyyMMddHHmmss')"
 
 Write-Host "App:            $App"
+Write-Host "DB App:         $DbApp ($VolumeId)"
 Write-Host "Source commit:  $sourceCommit"
 Write-Host "Applied count:  $AppliedCount"
+Write-Host "Key ID:         $KeyId"
+Write-Host "Discovery:      $SnapshotDiscoveryMethod"
 Write-Host "Nonce:          $deploymentNonce"
 Write-Host "DryRun:         $DryRun"
 
@@ -100,7 +131,9 @@ if (-not $SkipTests) {
     Write-Host "[DRY-RUN] npm test"
   } else {
     npx tsc --noEmit
+    if ($LASTEXITCODE -ne 0) { throw "TypeScript check failed." }
     npm test
+    if ($LASTEXITCODE -ne 0) { throw "Unit tests failed." }
   }
 }
 
@@ -113,7 +146,7 @@ if ($DryRun) {
   Write-Host "[DRY-RUN] $flyCmd deploy -a $App --build-only --push --image-label $imageLabel"
   Write-Host "[DRY-RUN] Resolve sha256 digest -> $targetImageRef"
 } else {
-  $buildOutput = & $flyCmd deploy -a $App --build-only --push --image-label $imageLabel 2>&1 | Tee-Object -Variable buildLines
+  $null = & $flyCmd deploy -a $App --build-only --push --image-label $imageLabel 2>&1 | Tee-Object -Variable buildLines
   if ($LASTEXITCODE -ne 0) { throw "Fly image build failed." }
 
   $pushedLine = ($buildLines | Select-String -Pattern "registry\.fly\.io/${App}:[^\s]+" | Select-Object -Last 1)
@@ -135,51 +168,104 @@ if ($DryRun) {
   Write-Host "Resolved image: $targetImageRef"
 }
 
-# 3. Fly volume snapshot
-Write-Step "Creating Fly volume snapshot"
-$snapshotRequestedAt = Format-UtcIso (Get-Date)
+# 3. Fly volume snapshot + discovery evidence
+Write-Step "Creating Fly volume snapshot on $DbApp ($VolumeId)"
+$snapshotRequestedAt = Format-UtcIsoFlooredSecond (Get-Date)
 $snapshotId = 'vs_dryrun_placeholder'
 $snapshotCreatedAt = $snapshotRequestedAt
-$providerObservedAt = $snapshotRequestedAt
+$providerObservedAt = Format-UtcIso (Get-Date)
+$createResponseSnapshotId = ''
+$preRequestSetDigest = ''
+$postRequestSetDigest = ''
+$storedSizeBytes = ''
 
 if ($DryRun) {
-  Write-Host "[DRY-RUN] Resolve volume on $DbApp (or use -VolumeId '$VolumeId')"
-  Write-Host "[DRY-RUN] $flyCmd volumes snapshots create <volumeId> -a $DbApp"
-} else {
-  if (-not $VolumeId) {
-    $vols = & $flyCmd volumes list -a $DbApp --json | ConvertFrom-Json
-    if ($vols.Count -ne 1) {
-      throw "Expected exactly 1 volume on $DbApp, found $($vols.Count). Pass -VolumeId explicitly."
-    }
-    $VolumeId = $vols[0].id
+  if ($SnapshotDiscoveryMethod -eq 'unambiguous-list-diff') {
+    $preRequestSetDigest = 'a' * 64
+    $postRequestSetDigest = 'b' * 64
+  } else {
+    $createResponseSnapshotId = $snapshotId
   }
+  Write-Host "[DRY-RUN] $flyCmd volumes snapshots list $VolumeId -a $DbApp --json"
+  Write-Host "[DRY-RUN] $flyCmd volumes snapshots create $VolumeId -a $DbApp --json"
+} else {
+  $preSnaps = @(& $flyCmd volumes snapshots list $VolumeId -a $DbApp --json | ConvertFrom-Json)
+  if ($LASTEXITCODE -ne 0) { throw "Failed to list pre-request snapshots on $VolumeId." }
+  $preIds = @($preSnaps | ForEach-Object { [string]$_.id } | Where-Object { $_ })
 
-  $snapshotRequestedAt = Format-UtcIso (Get-Date)
-  & $flyCmd volumes snapshots create $VolumeId -a $DbApp
-  if ($LASTEXITCODE -ne 0) { throw "Failed to request Fly volume snapshot for $VolumeId." }
+  # Floor to whole second so Fly's second-granularity created_at never appears < snapshotRequestedAt
+  $snapshotRequestedAt = Format-UtcIsoFlooredSecond (Get-Date)
+  $reqEpoch = [datetime]::Parse($snapshotRequestedAt).ToUniversalTime()
+
+  $createRaw = & $flyCmd volumes snapshots create $VolumeId -a $DbApp --json 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "Failed to request Fly volume snapshot for ${VolumeId}: $createRaw" }
+
+  if ($SnapshotDiscoveryMethod -eq 'create-response-id') {
+    $idMatch = [regex]::Match($createRaw, 'vs_[A-Za-z0-9]+')
+    if (-not $idMatch.Success) {
+      throw "create-response-id selected, but flyctl output did not contain a vs_* snapshot id."
+    }
+    $createResponseSnapshotId = $idMatch.Value
+  }
 
   $snap = $null
-  for ($i = 0; $i -lt 30; $i++) {
+  $postIds = @()
+  for ($i = 0; $i -lt 45; $i++) {
     Start-Sleep -Seconds 4
-    $snaps = & $flyCmd volumes snapshots list $VolumeId -a $DbApp --json | ConvertFrom-Json
-    $latest = $snaps | Sort-Object { [datetime]::Parse($_.created_at) } -Descending | Select-Object -First 1
-    if ($latest -and $latest.status -eq 'created' -and ([datetime]::Parse($latest.created_at).ToUniversalTime()) -ge ([datetime]::Parse($snapshotRequestedAt).AddMinutes(-1))) {
-      $snap = $latest
-      break
+    $postSnaps = @(& $flyCmd volumes snapshots list $VolumeId -a $DbApp --json | ConvertFrom-Json)
+    if ($LASTEXITCODE -ne 0) { continue }
+
+    if ($SnapshotDiscoveryMethod -eq 'create-response-id') {
+      $candidate = $postSnaps | Where-Object { $_.id -eq $createResponseSnapshotId -and $_.status -eq 'created' } | Select-Object -First 1
+      if ($candidate) {
+        $snap = $candidate
+        break
+      }
+    } else {
+      $newCreated = @($postSnaps | Where-Object {
+        ([string]$_.id) -notin $preIds -and
+        $_.status -eq 'created' -and
+        ([datetime]::Parse($_.created_at).ToUniversalTime()) -ge $reqEpoch
+      })
+      $newPending = @($postSnaps | Where-Object {
+        ([string]$_.id) -notin $preIds -and $_.status -ne 'created'
+      })
+      if ($newCreated.Count -eq 1 -and $newPending.Count -eq 0) {
+        $snap = $newCreated[0]
+        $postIds = @($postSnaps | ForEach-Object { [string]$_.id } | Where-Object { $_ })
+        break
+      }
+      if ($newCreated.Count -gt 1) {
+        throw "Ambiguous snapshot list diff: found $($newCreated.Count) new snapshots on $VolumeId."
+      }
     }
   }
-  if (-not $snap) { throw "Timed out waiting for Fly volume snapshot on $VolumeId to reach status 'created'." }
 
-  $snapshotId = $snap.id
+  if (-not $snap) {
+    throw "Timed out waiting for Fly volume snapshot on $VolumeId to reach status 'created'."
+  }
+
+  $snapshotId = [string]$snap.id
   $snapshotCreatedAt = Format-UtcIso ([datetime]::Parse($snap.created_at))
   $providerObservedAt = Format-UtcIso (Get-Date)
-  Write-Host "Snapshot ready: $snapshotId (created $snapshotCreatedAt)"
+
+  if ($snap.PSObject.Properties.Name -contains 'size' -and $null -ne $snap.size -and "$($snap.size)" -match '^\d+$') {
+    $storedSizeBytes = "$($snap.size)"
+  }
+
+  if ($SnapshotDiscoveryMethod -eq 'unambiguous-list-diff') {
+    $preRequestSetDigest = Get-SnapshotIdSetDigest -Ids $preIds
+    $postRequestSetDigest = Get-SnapshotIdSetDigest -Ids $postIds
+  }
+
+  Write-Host "Snapshot ready: $snapshotId (created $snapshotCreatedAt, method=$SnapshotDiscoveryMethod)"
 }
 
-# 4. Sign production receipt (GitHub Actions)
+# 4. Sign production receipt (GitHub Actions - all 20 workflow_dispatch inputs)
 Write-Step "Dispatching 'Sign production backup receipt' workflow"
 $receiptCreatedAt = Format-UtcIso (Get-Date)
 $expiresAt = Format-UtcIso ((Get-Date).AddHours($ReceiptExpiryHours))
+$receiptMode = 'artifact-only'
 $signerRunId = '0000000000'
 
 $signArgs = @(
@@ -195,7 +281,15 @@ $signArgs = @(
   '-f', "provider_observed_at=$providerObservedAt",
   '-f', "receipt_created_at=$receiptCreatedAt",
   '-f', "expires_at=$expiresAt",
-  '-f', "retention_days=$RetentionDays"
+  '-f', "retention_days=$RetentionDays",
+  '-f', "snapshot_discovery_method=$SnapshotDiscoveryMethod",
+  '-f', "create_response_snapshot_id=$createResponseSnapshotId",
+  '-f', "pre_request_set_digest=$preRequestSetDigest",
+  '-f', "post_request_set_digest=$postRequestSetDigest",
+  '-f', "stored_size_bytes=$storedSizeBytes",
+  '-f', "key_id=$KeyId",
+  '-f', "applied_count=$AppliedCount",
+  '-f', "receipt_mode=$receiptMode"
 )
 
 if ($DryRun) {
@@ -212,7 +306,7 @@ if ($DryRun) {
   if ($LASTEXITCODE -ne 0) { throw "Sign production receipt workflow failed ($signerRunId)." }
 }
 
-# 5. Publish production receipt (GitHub Actions)
+# 5. Publish production receipt (GitHub Actions - all 9 workflow_dispatch inputs)
 Write-Step "Dispatching 'Publish production backup receipt' workflow"
 $publishArgs = @(
   'workflow', 'run', 'publish-production-receipt.yml', '--ref', 'main',
@@ -221,7 +315,10 @@ $publishArgs = @(
   '-f', "target_image_ref=$targetImageRef",
   '-f', "target_image_digest=$targetImageDigest",
   '-f', "deployment_nonce=$deploymentNonce",
-  '-f', "applied_count=$AppliedCount"
+  '-f', "applied_count=$AppliedCount",
+  '-f', "target_application=$App",
+  '-f', "database_system_identifier=$DatabaseSystemIdentifier",
+  '-f', "snapshot_id=$snapshotId"
 )
 
 if ($DryRun) {
@@ -267,4 +364,3 @@ if ($DryRun) {
 }
 
 Write-Step "Done"
-
