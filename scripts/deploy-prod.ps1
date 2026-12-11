@@ -8,7 +8,7 @@
   .\scripts\deploy-prod.ps1 -AppliedCount 92 -DryRun
 
 .EXAMPLE
-  .\scripts\deploy-prod.ps1 -AppliedCount 92
+  .\scripts\deploy-prod.ps1 -AppliedCount 92 -SkipTests
 #>
 [CmdletBinding()]
 param(
@@ -62,15 +62,50 @@ function Require-Command([string]$Name) {
   }
 }
 
+# Safely invokes native CLI tools in Windows PowerShell 5.1 without turning stderr progress lines
+# into terminating NativeCommandError exceptions under $ErrorActionPreference = 'Stop'.
+function Invoke-NativeCaptured {
+  param(
+    [Parameter(Mandatory = $true)][string]$FilePath,
+    [Parameter(Mandatory = $true)][string[]]$ArgumentList,
+    [switch]$Stream,
+    [switch]$AllowNonZero
+  )
+  $prevEap = $ErrorActionPreference
+  $lines = New-Object System.Collections.Generic.List[string]
+  $exitCode = 0
+  try {
+    $ErrorActionPreference = 'Continue'
+    & $FilePath @ArgumentList 2>&1 | ForEach-Object {
+      $line = "$_"
+      $lines.Add($line)
+      if ($Stream) { Write-Host $line }
+    }
+    $exitCode = $LASTEXITCODE
+  } finally {
+    $ErrorActionPreference = $prevEap
+  }
+  if (-not $AllowNonZero -and $exitCode -ne 0) {
+    $tail = ($lines | Select-Object -Last 20) -join "`n"
+    throw "Command '$FilePath $($ArgumentList -join ' ')' exited with code $exitCode.`n$tail"
+  }
+  return ,$lines.ToArray()
+}
+
 function Get-SnapshotIdSetDigest([string[]]$Ids) {
   $jsonIds = ConvertTo-Json -InputObject @($Ids) -Compress
   $env:GBACKUP_IDS_JSON = $jsonIds
   try {
-    $digest = (& npx tsx -e "import { computeSnapshotIdSetDigest } from './scripts/backup/provider-fly-volumes'; const ids = JSON.parse(process.env.GBACKUP_IDS_JSON ?? '[]'); process.stdout.write(computeSnapshotIdSetDigest(ids));").Trim()
-    if ($LASTEXITCODE -ne 0 -or $digest -notmatch '^[0-9a-f]{64}$') {
-      throw "Failed to compute canonical snapshot ID-set digest via provider-fly-volumes.ts (got '$digest')."
+    $outLines = Invoke-NativeCaptured -FilePath 'npx' -ArgumentList @(
+      'tsx', '-e',
+      "import { computeSnapshotIdSetDigest } from './scripts/backup/provider-fly-volumes'; const ids = JSON.parse(process.env.GBACKUP_IDS_JSON ?? '[]'); process.stdout.write(computeSnapshotIdSetDigest(ids));"
+    )
+    $joined = ($outLines -join "`n").Trim()
+    $m = [regex]::Match($joined, '([0-9a-f]{64})')
+    if (-not $m.Success) {
+      throw "Failed to compute canonical snapshot ID-set digest via provider-fly-volumes.ts (got '$joined')."
     }
-    return $digest
+    return $m.Groups[1].Value
   } finally {
     Remove-Item Env:GBACKUP_IDS_JSON -ErrorAction SilentlyContinue
   }
@@ -79,7 +114,11 @@ function Get-SnapshotIdSetDigest([string[]]$Ids) {
 function Wait-ForLatestWorkflowRun([string]$WorkflowFile, [datetime]$DispatchedAfterUtc) {
   for ($i = 0; $i -lt 24; $i++) {
     Start-Sleep -Seconds 3
-    $runs = gh run list --workflow $WorkflowFile --branch main --limit 5 --json databaseId,createdAt,url,status | ConvertFrom-Json
+    $jsonOut = (Invoke-NativeCaptured -FilePath 'gh' -ArgumentList @(
+      'run', 'list', '--workflow', $WorkflowFile, '--branch', 'main', '--limit', '5',
+      '--json', 'databaseId,createdAt,url,status'
+    )) -join "`n"
+    $runs = $jsonOut | ConvertFrom-Json
     $match = $runs | Where-Object {
       ([datetime]::Parse($_.createdAt).ToUniversalTime()) -ge $DispatchedAfterUtc.AddSeconds(-5)
     } | Select-Object -First 1
@@ -100,17 +139,24 @@ if ($App -ne 'king-ai-ops-hub-prod') {
   throw "Target application MUST be 'king-ai-ops-hub-prod' (got '$App')."
 }
 
-$branch = (git rev-parse --abbrev-ref HEAD).Trim()
+$branch = ((Invoke-NativeCaptured -FilePath 'git' -ArgumentList @('rev-parse', '--abbrev-ref', 'HEAD')) -join '').Trim()
 if ($branch -ne 'main') {
   throw "Deployments must run from 'main' (currently on '$branch')."
 }
 
-$dirty = (git status --porcelain)
-if ($dirty -and -not $DryRun) {
+$dirty = (Invoke-NativeCaptured -FilePath 'git' -ArgumentList @('status', '--porcelain')) -join "`n"
+if ($dirty.Trim() -and -not $DryRun) {
   throw "Working tree is not clean. Commit or stash changes before deploying."
 }
 
-$sourceCommit = (git rev-parse HEAD).Trim()
+if (-not $DryRun) {
+  $flyUser = ((Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('auth', 'whoami')) -join '').Trim()
+  $null = Invoke-NativeCaptured -FilePath 'gh' -ArgumentList @('auth', 'status')
+  Write-Host "Fly auth:       $flyUser"
+  Write-Host "GitHub auth:    verified"
+}
+
+$sourceCommit = ((Invoke-NativeCaptured -FilePath 'git' -ArgumentList @('rev-parse', 'HEAD')) -join '').Trim()
 $shortSha = $sourceCommit.Substring(0, 8)
 $deploymentNonce = New-HexNonce128
 $imageLabel = "prod-$shortSha-$(Get-Date -Format 'yyyyMMddHHmmss')"
@@ -130,10 +176,8 @@ if (-not $SkipTests) {
     Write-Host "[DRY-RUN] npx tsc --noEmit"
     Write-Host "[DRY-RUN] npm test"
   } else {
-    npx tsc --noEmit
-    if ($LASTEXITCODE -ne 0) { throw "TypeScript check failed." }
-    npm test
-    if ($LASTEXITCODE -ne 0) { throw "Unit tests failed." }
+    $null = Invoke-NativeCaptured -FilePath 'npx' -ArgumentList @('tsc', '--noEmit') -Stream
+    $null = Invoke-NativeCaptured -FilePath 'npm' -ArgumentList @('test') -Stream
   }
 }
 
@@ -146,26 +190,32 @@ if ($DryRun) {
   Write-Host "[DRY-RUN] $flyCmd deploy -a $App --build-only --push --image-label $imageLabel"
   Write-Host "[DRY-RUN] Resolve sha256 digest -> $targetImageRef"
 } else {
-  $null = & $flyCmd deploy -a $App --build-only --push --image-label $imageLabel 2>&1 | Tee-Object -Variable buildLines
-  if ($LASTEXITCODE -ne 0) { throw "Fly image build failed." }
+  $buildLines = Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @(
+    'deploy', '-a', $App, '--build-only', '--push', '--image-label', $imageLabel
+  ) -Stream
 
   $pushedLine = ($buildLines | Select-String -Pattern "registry\.fly\.io/${App}:[^\s]+" | Select-Object -Last 1)
   if (-not $pushedLine) { throw "Could not parse pushed image reference from fly deploy output." }
   $pushedTagRef = $pushedLine.Matches[0].Value
 
+  # Also check if fly deploy output already printed 'image: registry.fly.io/... digest: sha256:...'
+  $inlineDigest = ($buildLines | Select-String -Pattern '(sha256:[0-9a-f]{64})' | Select-Object -Last 1)
+
   if ($pushedTagRef -match '@(sha256:[0-9a-f]{64})$') {
     $targetImageDigest = $Matches[1]
     $targetImageRef = $pushedTagRef
+  } elseif ($inlineDigest) {
+    $targetImageDigest = $inlineDigest.Matches[0].Groups[1].Value
+    $targetImageRef = "${pushedTagRef}@${targetImageDigest}"
   } else {
     Require-Command 'docker'
-    $inspectOut = docker buildx imagetools inspect $pushedTagRef 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Failed to inspect image digest for $pushedTagRef." }
-    $digestMatch = ($inspectOut | Select-String -Pattern 'Digest:\s+(sha256:[0-9a-f]{64})' | Select-Object -First 1)
+    $inspectLines = Invoke-NativeCaptured -FilePath 'docker' -ArgumentList @('buildx', 'imagetools', 'inspect', $pushedTagRef)
+    $digestMatch = ($inspectLines | Select-String -Pattern 'Digest:\s+(sha256:[0-9a-f]{64})' | Select-Object -First 1)
     if (-not $digestMatch) { throw "Could not extract sha256 digest from docker imagetools output." }
     $targetImageDigest = $digestMatch.Matches[0].Groups[1].Value
     $targetImageRef = "${pushedTagRef}@${targetImageDigest}"
   }
-  Write-Host "Resolved image: $targetImageRef"
+  Write-Host "Resolved image: $targetImageRef" -ForegroundColor Green
 }
 
 # 3. Fly volume snapshot + discovery evidence
@@ -189,16 +239,15 @@ if ($DryRun) {
   Write-Host "[DRY-RUN] $flyCmd volumes snapshots list $VolumeId -a $DbApp --json"
   Write-Host "[DRY-RUN] $flyCmd volumes snapshots create $VolumeId -a $DbApp --json"
 } else {
-  $preSnaps = @(& $flyCmd volumes snapshots list $VolumeId -a $DbApp --json | ConvertFrom-Json)
-  if ($LASTEXITCODE -ne 0) { throw "Failed to list pre-request snapshots on $VolumeId." }
+  $preJson = (Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('volumes', 'snapshots', 'list', $VolumeId, '-a', $DbApp, '--json')) -join "`n"
+  $preSnaps = @($preJson | ConvertFrom-Json)
   $preIds = @($preSnaps | ForEach-Object { [string]$_.id } | Where-Object { $_ })
 
   # Floor to whole second so Fly's second-granularity created_at never appears < snapshotRequestedAt
   $snapshotRequestedAt = Format-UtcIsoFlooredSecond (Get-Date)
   $reqEpoch = [datetime]::Parse($snapshotRequestedAt).ToUniversalTime()
 
-  $createRaw = & $flyCmd volumes snapshots create $VolumeId -a $DbApp --json 2>&1 | Out-String
-  if ($LASTEXITCODE -ne 0) { throw "Failed to request Fly volume snapshot for ${VolumeId}: $createRaw" }
+  $createRaw = (Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('volumes', 'snapshots', 'create', $VolumeId, '-a', $DbApp, '--json')) -join "`n"
 
   if ($SnapshotDiscoveryMethod -eq 'create-response-id') {
     $idMatch = [regex]::Match($createRaw, 'vs_[A-Za-z0-9]+')
@@ -212,8 +261,13 @@ if ($DryRun) {
   $postIds = @()
   for ($i = 0; $i -lt 45; $i++) {
     Start-Sleep -Seconds 4
-    $postSnaps = @(& $flyCmd volumes snapshots list $VolumeId -a $DbApp --json | ConvertFrom-Json)
-    if ($LASTEXITCODE -ne 0) { continue }
+    $postLines = Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('volumes', 'snapshots', 'list', $VolumeId, '-a', $DbApp, '--json') -AllowNonZero
+    if (-not $postLines) { continue }
+    try {
+      $postSnaps = @(($postLines -join "`n") | ConvertFrom-Json)
+    } catch {
+      continue
+    }
 
     if ($SnapshotDiscoveryMethod -eq 'create-response-id') {
       $candidate = $postSnaps | Where-Object { $_.id -eq $createResponseSnapshotId -and $_.status -eq 'created' } | Select-Object -First 1
@@ -258,7 +312,7 @@ if ($DryRun) {
     $postRequestSetDigest = Get-SnapshotIdSetDigest -Ids $postIds
   }
 
-  Write-Host "Snapshot ready: $snapshotId (created $snapshotCreatedAt, method=$SnapshotDiscoveryMethod)"
+  Write-Host "Snapshot ready: $snapshotId (created $snapshotCreatedAt, method=$SnapshotDiscoveryMethod)" -ForegroundColor Green
 }
 
 # 4. Sign production receipt (GitHub Actions - all 20 workflow_dispatch inputs)
@@ -296,14 +350,12 @@ if ($DryRun) {
   Write-Host "[DRY-RUN] gh $($signArgs -join ' ')"
 } else {
   $dispatchedAt = (Get-Date).ToUniversalTime()
-  & gh @signArgs
-  if ($LASTEXITCODE -ne 0) { throw "Failed to dispatch sign-production-receipt.yml." }
+  $null = Invoke-NativeCaptured -FilePath 'gh' -ArgumentList $signArgs -Stream
 
   $signRun = Wait-ForLatestWorkflowRun -WorkflowFile 'sign-production-receipt.yml' -DispatchedAfterUtc $dispatchedAt
   $signerRunId = "$($signRun.databaseId)"
   Write-Host "Approve the 'production' environment gate if prompted: $($signRun.url)" -ForegroundColor Yellow
-  gh run watch $signerRunId --exit-status
-  if ($LASTEXITCODE -ne 0) { throw "Sign production receipt workflow failed ($signerRunId)." }
+  $null = Invoke-NativeCaptured -FilePath 'gh' -ArgumentList @('run', 'watch', $signerRunId, '--exit-status') -Stream
 }
 
 # 5. Publish production receipt (GitHub Actions - all 9 workflow_dispatch inputs)
@@ -325,13 +377,11 @@ if ($DryRun) {
   Write-Host "[DRY-RUN] gh $($publishArgs -join ' ')"
 } else {
   $dispatchedAt = (Get-Date).ToUniversalTime()
-  & gh @publishArgs
-  if ($LASTEXITCODE -ne 0) { throw "Failed to dispatch publish-production-receipt.yml." }
+  $null = Invoke-NativeCaptured -FilePath 'gh' -ArgumentList $publishArgs -Stream
 
   $pubRun = Wait-ForLatestWorkflowRun -WorkflowFile 'publish-production-receipt.yml' -DispatchedAfterUtc $dispatchedAt
   Write-Host "Approve the 'production' environment gate if prompted: $($pubRun.url)" -ForegroundColor Yellow
-  gh run watch "$($pubRun.databaseId)" --exit-status
-  if ($LASTEXITCODE -ne 0) { throw "Publish production receipt workflow failed ($($pubRun.databaseId))." }
+  $null = Invoke-NativeCaptured -FilePath 'gh' -ArgumentList @('run', 'watch', "$($pubRun.databaseId)", '--exit-status') -Stream
 }
 
 # 6. Deploy to Fly.io
@@ -339,8 +389,7 @@ Write-Step "Deploying digest-bound image to $App"
 if ($DryRun) {
   Write-Host "[DRY-RUN] $flyCmd deploy -a $App --image $targetImageRef"
 } else {
-  & $flyCmd deploy -a $App --image $targetImageRef
-  if ($LASTEXITCODE -ne 0) { throw "Fly.io deploy failed." }
+  $null = Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('deploy', '-a', $App, '--image', $targetImageRef) -Stream
 }
 
 # 7. Post-deploy health verification
