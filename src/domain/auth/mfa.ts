@@ -29,6 +29,16 @@ export { type AssuranceSnapshot, type MfaDecision, decideMfaGate, mfaEnrollmentR
 /**
  * Reads the current session's assurance, or null when it cannot be determined.
  * Callers must treat null as fail-closed (see decideMfaGate).
+ *
+ * Cost: no network round trip in the normal case. Verified against auth-js 2.110.8 — the no-JWT
+ * path calls getSession() (cookie storage, refreshing only if the token has expired), decodes the
+ * access token locally for `aal`, and derives nextLevel from the factors embedded in the STORED
+ * session. Safe to call per request, and per render on a landing page.
+ *
+ * Consequence of that last part: a factor enrolled in a DIFFERENT session is not visible here until
+ * this session's token refreshes (≤1h by default), so that other session is not challenged until
+ * then. Acceptable — it is already authenticated, and the session that performed the enrolment is
+ * upgraded to aal2 immediately by challengeAndVerify. Worth knowing before chasing it as a bug.
  */
 export async function readAssurance(): Promise<AssuranceSnapshot | null> {
   try {
