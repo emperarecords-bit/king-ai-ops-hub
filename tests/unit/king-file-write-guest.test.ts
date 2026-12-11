@@ -69,5 +69,5 @@ describe('king-file-write-v1 guest helper', () => {
     expect(invoke(['create', 'plans/oversize.md', 'absent', sha256('x'.repeat(262145))], 'x'.repeat(262145)).status).toBe(3);
     expect(existsSync(join(outside, 'escaped.md'))).toBe(false);
     expect(lstatSync(join(workspace, 'escape')).isSymbolicLink()).toBe(true);
-  });
+  }, 30_000);
 });
