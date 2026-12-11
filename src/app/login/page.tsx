@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation';
-import { currentUser } from '@/domain/auth/guard';
-import { safeNext } from '@/lib/safe-next';
+import { sessionState } from '@/domain/auth/guard';
+import { DEFAULT_LANDING, safeNext } from '@/lib/safe-next';
 import { LoginForm } from './login-form';
 
 export default async function LoginPage({
@@ -13,8 +13,14 @@ export default async function LoginPage({
   // on, and the form carries it so the post-submit redirect honours it too.
   const next = safeNext(Array.isArray(sp.next) ? sp.next[0] : sp.next);
 
-  const user = await currentUser();
-  if (user) redirect(next);
+  // Three states, not two. `currentUser()` reports null for a session that is authenticated but
+  // has not met its factor requirement, which would otherwise show a sign-in form to somebody who
+  // is already signed in — and whose password would just mint another half-authenticated session.
+  const state = await sessionState();
+  if (state === 'ready') redirect(next);
+  if (state === 'mfa_pending') {
+    redirect(next === DEFAULT_LANDING ? '/login/mfa' : `/login/mfa?next=${encodeURIComponent(next)}`);
+  }
 
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
