@@ -1,7 +1,9 @@
 'use client';
 
 import { useActionState } from 'react';
-import { initialSecurityState, manageMfa } from './actions';
+import { manageMfa, type SecurityState } from './actions';
+
+const initialSecurityState: SecurityState = { error: null, notice: null, offer: null };
 
 interface FactorRow {
   id: string;
