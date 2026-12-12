@@ -1,7 +1,7 @@
 import 'server-only';
 import { cache } from 'react';
 import { type TenantContext, type VerificationCaller } from '@/types/domain';
-import { ForbiddenError, UnauthenticatedError, ValidationError } from '@/lib/errors';
+import { ForbiddenError, MfaRequiredError, UnauthenticatedError, ValidationError } from '@/lib/errors';
 import { serverEnv } from '@/lib/env.server';
 import {
   findAccessibleProjects,
@@ -22,6 +22,7 @@ import {
   parseRunnerCredential,
   verifyRunnerSecret,
 } from './runner-credential';
+import { mfaDecision } from './mfa';
 import { createSupabaseServerClient } from './supabase';
 
 /**
@@ -40,8 +41,11 @@ export interface AuthenticatedUser {
  * Verifies the session against the Supabase auth server (getUser(), not the
  * unverified getSession() payload) and syncs the local profile row.
  * request-scoped-cached: many components per render may call this.
+ *
+ * Identity ONLY — it does not apply the multi-factor gate. Use requireUser() everywhere; the two
+ * exported escape hatches below exist so the step-up screen can say who it is challenging.
  */
-export const requireUser = cache(async (): Promise<AuthenticatedUser> => {
+const resolveSessionUser = cache(async (): Promise<AuthenticatedUser> => {
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
@@ -67,6 +71,57 @@ export const requireUser = cache(async (): Promise<AuthenticatedUser> => {
     displayName: profile?.displayName ?? user.email,
   };
 });
+
+/**
+ * Identity for a session that has NOT yet satisfied MFA.
+ *
+ * The ONLY legitimate callers are the step-up and enrolment screens (/login/mfa,
+ * /settings/security) and their server actions — they have to resolve the user in order to
+ * challenge or enrol them, so they cannot go through requireUser() without deadlocking.
+ *
+ * It grants no project access: there is no tenant context here, and requireTenant() still routes
+ * through the gated requireUser(). Never use it to reach workspace data.
+ */
+export async function requireUserMfaPending(): Promise<AuthenticatedUser> {
+  return resolveSessionUser();
+}
+
+/**
+ * The identity boundary, WITH the multi-factor gate.
+ *
+ * Every interactive human path resolves identity here, so this one check covers pages, server
+ * actions and session-authenticated route handlers at once. It fails CLOSED: an unreadable
+ * assurance throws rather than passing through (see decideMfaGate).
+ *
+ * Machine principals do not pass through this function — runner bearer credentials, /api/mcp
+ * api_tokens and the worker all authenticate separately and are unaffected.
+ */
+export const requireUser = cache(async (): Promise<AuthenticatedUser> => {
+  const user = await resolveSessionUser();
+
+  const decision = await mfaDecision();
+  if (decision !== 'ok') {
+    throw new MfaRequiredError(decision === 'enroll' ? 'enroll' : 'challenge');
+  }
+
+  return user;
+});
+
+/**
+ * What the entry screens need to know: is there a session, and is it usable yet?
+ *
+ * `currentUser()` collapses "no session" and "session pending a second factor" into the same null,
+ * which is SAFE (it fails closed) but makes /login show a sign-in form to somebody who is already
+ * signed in. This distinguishes the two so that screen can route to the step-up instead.
+ */
+export async function sessionState(): Promise<'anonymous' | 'mfa_pending' | 'ready'> {
+  try {
+    await resolveSessionUser();
+  } catch {
+    return 'anonymous';
+  }
+  return (await mfaDecision()) === 'ok' ? 'ready' : 'mfa_pending';
+}
 
 /** Session check that returns null instead of throwing (for redirects). */
 export async function currentUser(): Promise<AuthenticatedUser | null> {

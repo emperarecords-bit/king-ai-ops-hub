@@ -1,6 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { decideMfaGate, mfaEnrollmentRequired } from '@/lib/mfa-policy';
 import { safeNext } from '@/lib/safe-next';
 import { createServerClient } from '@supabase/ssr';
+
+/** The step-up screen. Must stay reachable whenever MFA is outstanding, or the gate is a dead end. */
+const MFA_STEP_UP_PATH = '/login/mfa';
 
 /**
  * Session refresh and CSP. Authorization decisions live in requireTenant() at
@@ -127,6 +131,48 @@ export async function middleware(request: NextRequest) {
     const redirectResponse = NextResponse.redirect(redirect);
     redirectResponse.headers.set('content-security-policy', csp);
     return redirectResponse;
+  }
+
+  // Multi-factor step-up. Same division of labour as the sign-in redirect above: this is the UX
+  // (send the owner to a screen that explains what to do), while the real gate is requireUser() at
+  // the identity boundary, which throws MfaRequiredError no matter what middleware did.
+  if (user && !isPublic) {
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    const decision = decideMfaGate({
+      assurance: aal ? { currentLevel: aal.currentLevel, nextLevel: aal.nextLevel } : null,
+      requireEnrollment: mfaEnrollmentRequired(),
+    });
+
+    // What stays reachable while MFA is outstanding, by stage:
+    //  - 'challenge' (a verified factor EXISTS): the step-up screen, and nothing else. Notably NOT
+    //    /settings/security — an aal1 session that could reach factor management might simply
+    //    delete the factor and walk through the gate. (removeFactor() asserts aal2 itself too;
+    //    this is the outer of the two locks.)
+    //  - 'enroll' (no factor yet): also the security settings page, because completing enrolment
+    //    there is the only way out of this state.
+    const allowedWhilePending =
+      decision === 'enroll'
+        ? pathname === MFA_STEP_UP_PATH || pathname.startsWith('/settings/security')
+        : pathname === MFA_STEP_UP_PATH;
+
+    if (decision !== 'ok' && !allowedWhilePending) {
+      if (pathname.startsWith('/api/')) {
+        // A fetch() must not receive the step-up HTML as a 200 body. 403 + a machine-readable code
+        // so a client can tell "step up" apart from "sign in".
+        return Response.json(
+          { error: 'Two-factor authentication required.', code: 'mfa_required', stage: decision },
+          { status: 403, headers: { 'content-security-policy': csp } },
+        );
+      }
+      const redirect = request.nextUrl.clone();
+      const wanted = safeNext(`${pathname}${request.nextUrl.search}`, '');
+      redirect.pathname = MFA_STEP_UP_PATH;
+      redirect.search = '';
+      if (wanted !== '' && wanted !== '/') redirect.searchParams.set('next', wanted);
+      const redirectResponse = NextResponse.redirect(redirect);
+      redirectResponse.headers.set('content-security-policy', csp);
+      return redirectResponse;
+    }
   }
 
   return response;

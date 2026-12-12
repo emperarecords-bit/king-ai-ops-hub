@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { currentUser, tenantForUser } from '@/domain/auth/guard';
+import { readAssurance } from '@/domain/auth/mfa';
 import { currentBuildId } from '@/lib/build-id';
 import { signOut } from '@/app/login/actions';
 import { withUser } from '@/db/tenant';
@@ -44,6 +45,10 @@ export default async function OpsChatPage({
 }) {
   const user = await currentUser();
   if (!user) redirect('/login');
+
+  // Whether a VERIFIED factor exists, read from the session's own token rather than by calling
+  // the auth server, so putting this on the landing page costs nothing per render.
+  const twoFactorOn = (await readAssurance())?.nextLevel === 'aal2';
 
   const sp = await searchParams;
   const one = (v: string | string[] | undefined): string => (Array.isArray(v) ? (v[0] ?? '') : (v ?? '')).trim();
@@ -152,6 +157,19 @@ export default async function OpsChatPage({
             className="rounded-md border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--muted)] hover:text-[var(--foreground)]"
           >
             Dashboard
+          </Link>
+          {/* Deliberately styled as a WARNING while two-factor is off. The Hub's last MFA build
+              shipped discoverable only by URL and was never switched on; a quiet link would repeat
+              that. It reverts to ordinary nav once a factor is enrolled. */}
+          <Link
+            href="/settings/security"
+            className={
+              twoFactorOn
+                ? 'rounded-md border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--muted)] hover:text-[var(--foreground)]'
+                : 'rounded-md border border-[var(--danger)] px-3 py-1.5 text-sm font-semibold text-[var(--danger)] hover:opacity-80'
+            }
+          >
+            {twoFactorOn ? 'Security' : '2FA off'}
           </Link>
           <form action={signOut}>
             <button

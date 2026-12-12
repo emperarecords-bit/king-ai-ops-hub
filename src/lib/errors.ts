@@ -6,6 +6,7 @@
 
 export type AppErrorCode =
   | 'unauthenticated'
+  | 'mfa_required'
   | 'forbidden'
   | 'not_found'
   | 'validation'
@@ -34,6 +35,31 @@ export class UnauthenticatedError extends AppError {
   constructor() {
     super('unauthenticated', 'You must be signed in.');
     this.name = 'UnauthenticatedError';
+  }
+}
+
+/**
+ * The session is authenticated but has not satisfied multi-factor assurance: either it is still
+ * aal1 on an account that has a verified factor, or this deployment requires a factor the account
+ * has not enrolled yet.
+ *
+ * Distinct from UnauthenticatedError on purpose — "sign in again" is the wrong instruction here and
+ * sends the owner round a loop. The UX redirect to the step-up screen lives in middleware; this is
+ * the hard gate behind it, thrown at the identity boundary (requireUser).
+ */
+export class MfaRequiredError extends AppError {
+  /** 'challenge' ⇒ step up an existing factor; 'enroll' ⇒ no factor exists yet. */
+  readonly stage: 'challenge' | 'enroll';
+  constructor(stage: 'challenge' | 'enroll') {
+    super(
+      'mfa_required',
+      stage === 'enroll'
+        ? 'This Hub requires two-factor authentication. Set up an authenticator app to continue.'
+        : 'Enter the code from your authenticator app to continue.',
+      `MFA not satisfied: stage=${stage}`,
+    );
+    this.name = 'MfaRequiredError';
+    this.stage = stage;
   }
 }
 
