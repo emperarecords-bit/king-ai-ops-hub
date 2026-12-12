@@ -23,7 +23,7 @@ export interface SecurityState {
   offer: EnrollmentOffer | null;
 }
 
-export const initialSecurityState: SecurityState = { error: null, notice: null, offer: null };
+const initialSecurityState: SecurityState = { error: null, notice: null, offer: null };
 
 const confirmSchema = z.object({
   factorId: z.string().uuid(),
