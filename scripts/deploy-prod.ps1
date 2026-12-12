@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
   Automates the gated production deployment for king-ai-ops-hub-prod:
-  pre-flight checks -> image build + digest lookup -> Fly volume snapshot (with discovery evidence) ->
-  GitHub Actions receipt signing (20 inputs) -> receipt publication (9 inputs) -> Fly.io deploy -> health check.
+  pre-flight checks -> portableMigrationSetHash derivation -> image build (with baked source-identity.json) + digest ->
+  Fly volume snapshot (unambiguous-list-diff or create-response-id) -> GitHub Actions receipt signing (20 inputs) ->
+  receipt publication (9 inputs) -> stage DEPLOYMENT_NONCE secret -> Fly.io deploy (-c fly.production.toml) -> health check.
 
 .EXAMPLE
   .\scripts\deploy-prod.ps1 -AppliedCount 92 -DryRun
@@ -16,6 +17,7 @@ param(
   [int]$AppliedCount,
 
   [string]$App = 'king-ai-ops-hub-prod',
+  [string]$FlyConfig = 'fly.production.toml',
   [string]$DbApp = 'king-ai-hub-db-prod',
   [string]$VolumeId = 'vol_vlye16958n6x6ed4',
   [string]$DatabaseSystemIdentifier = '7673854635852591781',
@@ -45,6 +47,27 @@ function Format-UtcIsoFlooredSecond([datetime]$Dt) {
   return $floored.ToString('yyyy-MM-ddTHH:mm:ss.000Z')
 }
 
+function TryParse-FlyUtc([object]$Raw, [ref]$OutUtc) {
+  $s = [string]$Raw
+  if ([string]::IsNullOrWhiteSpace($s) -or $s.StartsWith('0001-01-01')) {
+    return $false
+  }
+  $dto = [datetimeoffset]::MinValue
+  if ([datetimeoffset]::TryParse($s, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) {
+    if ($dto.UtcDateTime.Year -le 1970) { return $false }
+    $OutUtc.Value = $dto.UtcDateTime
+    return $true
+  }
+  return $false
+}
+
+function Parse-JsonArray([string]$JsonText) {
+  if ([string]::IsNullOrWhiteSpace($JsonText)) { return ,@() }
+  $parsed = ConvertFrom-Json -InputObject $JsonText
+  if ($null -eq $parsed) { return ,@() }
+  return ,@($parsed | ForEach-Object { $_ })
+}
+
 function New-HexNonce128 {
   $bytes = New-Object byte[] 16
   $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
@@ -62,8 +85,6 @@ function Require-Command([string]$Name) {
   }
 }
 
-# Safely invokes native CLI tools in Windows PowerShell 5.1 without turning stderr progress lines
-# into terminating NativeCommandError exceptions under $ErrorActionPreference = 'Stop'.
 function Invoke-NativeCaptured {
   param(
     [Parameter(Mandatory = $true)][string]$FilePath,
@@ -77,7 +98,12 @@ function Invoke-NativeCaptured {
   try {
     $ErrorActionPreference = 'Continue'
     & $FilePath @ArgumentList 2>&1 | ForEach-Object {
-      $line = "$_"
+      if ($_ -is [System.Management.Automation.ErrorRecord]) {
+        $line = $_.ToString()
+      } else {
+        $line = "$_"
+      }
+      if ($line -eq 'System.Management.Automation.RemoteException') { return }
       $lines.Add($line)
       if ($Stream) { Write-Host $line }
     }
@@ -86,10 +112,28 @@ function Invoke-NativeCaptured {
     $ErrorActionPreference = $prevEap
   }
   if (-not $AllowNonZero -and $exitCode -ne 0) {
-    $tail = ($lines | Select-Object -Last 20) -join "`n"
+    $tail = ($lines | Select-Object -Last 25) -join "`n"
     throw "Command '$FilePath $($ArgumentList -join ' ')' exited with code $exitCode.`n$tail"
   }
   return ,$lines.ToArray()
+}
+
+function Get-PortableMigrationSetHash([string]$CommitSha) {
+  $env:GBACKUP_SOURCE_COMMIT = $CommitSha
+  try {
+    $outLines = Invoke-NativeCaptured -FilePath 'npx' -ArgumentList @(
+      'tsx', '-e',
+      "import { buildSourceManifestFromGit } from './scripts/backup/source-manifest'; const c = process.env.GBACKUP_SOURCE_COMMIT ?? 'HEAD'; process.stdout.write(buildSourceManifestFromGit(c, 'drizzle').sourceMigrationSetHash);"
+    )
+    $joined = ($outLines -join "`n").Trim()
+    $m = [regex]::Match($joined, '([0-9a-f]{64})')
+    if (-not $m.Success) {
+      throw "Failed to compute portableMigrationSetHash via source-manifest.ts (got '$joined')."
+    }
+    return $m.Groups[1].Value
+  } finally {
+    Remove-Item Env:GBACKUP_SOURCE_COMMIT -ErrorAction SilentlyContinue
+  }
 }
 
 function Get-SnapshotIdSetDigest([string[]]$Ids) {
@@ -118,9 +162,10 @@ function Wait-ForLatestWorkflowRun([string]$WorkflowFile, [datetime]$DispatchedA
       'run', 'list', '--workflow', $WorkflowFile, '--branch', 'main', '--limit', '5',
       '--json', 'databaseId,createdAt,url,status'
     )) -join "`n"
-    $runs = $jsonOut | ConvertFrom-Json
+    $runs = Parse-JsonArray $jsonOut
     $match = $runs | Where-Object {
-      ([datetime]::Parse($_.createdAt).ToUniversalTime()) -ge $DispatchedAfterUtc.AddSeconds(-5)
+      $createdUtc = [datetime]::MinValue
+      (TryParse-FlyUtc $_.createdAt ([ref]$createdUtc)) -and ($createdUtc -ge $DispatchedAfterUtc.AddSeconds(-5))
     } | Select-Object -First 1
     if ($match) { return $match }
   }
@@ -137,6 +182,15 @@ Require-Command $flyCmd
 
 if ($App -ne 'king-ai-ops-hub-prod') {
   throw "Target application MUST be 'king-ai-ops-hub-prod' (got '$App')."
+}
+
+if (-not (Test-Path -LiteralPath $FlyConfig)) {
+  throw "Production Fly config '$FlyConfig' was not found. Refusing to fall back to staging fly.toml."
+}
+
+$flyConfigRaw = Get-Content -LiteralPath $FlyConfig -Raw
+if ($flyConfigRaw -match 'king-ai-ops-hub-staging') {
+  throw "Fly config '$FlyConfig' references 'king-ai-ops-hub-staging'. Refusing production deploy."
 }
 
 $branch = ((Invoke-NativeCaptured -FilePath 'git' -ArgumentList @('rev-parse', '--abbrev-ref', 'HEAD')) -join '').Trim()
@@ -157,13 +211,15 @@ if (-not $DryRun) {
 }
 
 $sourceCommit = ((Invoke-NativeCaptured -FilePath 'git' -ArgumentList @('rev-parse', 'HEAD')) -join '').Trim()
+$portableMigrationSetHash = Get-PortableMigrationSetHash -CommitSha $sourceCommit
 $shortSha = $sourceCommit.Substring(0, 8)
 $deploymentNonce = New-HexNonce128
 $imageLabel = "prod-$shortSha-$(Get-Date -Format 'yyyyMMddHHmmss')"
 
-Write-Host "App:            $App"
+Write-Host "App:            $App ($FlyConfig)"
 Write-Host "DB App:         $DbApp ($VolumeId)"
 Write-Host "Source commit:  $sourceCommit"
+Write-Host "Migration hash: $portableMigrationSetHash"
 Write-Host "Applied count:  $AppliedCount"
 Write-Host "Key ID:         $KeyId"
 Write-Host "Discovery:      $SnapshotDiscoveryMethod"
@@ -181,24 +237,29 @@ if (-not $SkipTests) {
   }
 }
 
-# 2. Build image & resolve digest
+# 2. Build image (with baked SOURCE_COMMIT + PORTABLE_MIGRATION_SET_HASH) & resolve digest
 Write-Step "Building and pushing Fly image ($imageLabel)"
 $targetImageRef = "registry.fly.io/${App}:${imageLabel}@sha256:" + ('0' * 64)
 $targetImageDigest = 'sha256:' + ('0' * 64)
 
+$buildArgs = @(
+  'deploy', '-c', $FlyConfig, '-a', $App,
+  '--build-only', '--push',
+  '--image-label', $imageLabel,
+  '--build-arg', "SOURCE_COMMIT=$sourceCommit",
+  '--build-arg', "PORTABLE_MIGRATION_SET_HASH=$portableMigrationSetHash"
+)
+
 if ($DryRun) {
-  Write-Host "[DRY-RUN] $flyCmd deploy -a $App --build-only --push --image-label $imageLabel"
+  Write-Host "[DRY-RUN] $flyCmd $($buildArgs -join ' ')"
   Write-Host "[DRY-RUN] Resolve sha256 digest -> $targetImageRef"
 } else {
-  $buildLines = Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @(
-    'deploy', '-a', $App, '--build-only', '--push', '--image-label', $imageLabel
-  ) -Stream
+  $buildLines = Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList $buildArgs -Stream
 
   $pushedLine = ($buildLines | Select-String -Pattern "registry\.fly\.io/${App}:[^\s]+" | Select-Object -Last 1)
   if (-not $pushedLine) { throw "Could not parse pushed image reference from fly deploy output." }
   $pushedTagRef = $pushedLine.Matches[0].Value
 
-  # Also check if fly deploy output already printed 'image: registry.fly.io/... digest: sha256:...'
   $inlineDigest = ($buildLines | Select-String -Pattern '(sha256:[0-9a-f]{64})' | Select-Object -Last 1)
 
   if ($pushedTagRef -match '@(sha256:[0-9a-f]{64})$') {
@@ -240,12 +301,19 @@ if ($DryRun) {
   Write-Host "[DRY-RUN] $flyCmd volumes snapshots create $VolumeId -a $DbApp --json"
 } else {
   $preJson = (Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('volumes', 'snapshots', 'list', $VolumeId, '-a', $DbApp, '--json')) -join "`n"
-  $preSnaps = @($preJson | ConvertFrom-Json)
-  $preIds = @($preSnaps | ForEach-Object { [string]$_.id } | Where-Object { $_ })
+  $preSnaps = Parse-JsonArray $preJson
+  # Fail closed if another snapshot is currently in-flight ('running') before we start
+  $inFlight = @($preSnaps | Where-Object { [string]$_.status -ne 'created' })
+  if ($inFlight.Count -gt 0) {
+    $inFlightIds = ($inFlight | ForEach-Object { "$($_.id)($($_.status))" }) -join ', '
+    throw "Refusing snapshot request while existing snapshot(s) on $VolumeId are still in-flight: $inFlightIds"
+  }
+  $preIds = [string[]]@($preSnaps | ForEach-Object { [string]$_.id } | Where-Object { $_ })
 
-  # Floor to whole second so Fly's second-granularity created_at never appears < snapshotRequestedAt
+  # Floor to whole second so Fly's second-granularity created_at never predates snapshotRequestedAt
   $snapshotRequestedAt = Format-UtcIsoFlooredSecond (Get-Date)
-  $reqEpoch = [datetime]::Parse($snapshotRequestedAt).ToUniversalTime()
+  $reqEpoch = [datetime]::MinValue
+  $null = TryParse-FlyUtc $snapshotRequestedAt ([ref]$reqEpoch)
 
   $createRaw = (Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('volumes', 'snapshots', 'create', $VolumeId, '-a', $DbApp, '--json')) -join "`n"
 
@@ -258,39 +326,40 @@ if ($DryRun) {
   }
 
   $snap = $null
-  $postIds = @()
+  $snapCreatedUtc = [datetime]::MinValue
+  $postIds = [string[]]@()
   for ($i = 0; $i -lt 45; $i++) {
     Start-Sleep -Seconds 4
     $postLines = Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('volumes', 'snapshots', 'list', $VolumeId, '-a', $DbApp, '--json') -AllowNonZero
     if (-not $postLines) { continue }
     try {
-      $postSnaps = @(($postLines -join "`n") | ConvertFrom-Json)
+      $postSnaps = Parse-JsonArray ($postLines -join "`n")
     } catch {
       continue
     }
 
     if ($SnapshotDiscoveryMethod -eq 'create-response-id') {
-      $candidate = $postSnaps | Where-Object { $_.id -eq $createResponseSnapshotId -and $_.status -eq 'created' } | Select-Object -First 1
-      if ($candidate) {
+      $candidate = $postSnaps | Where-Object { [string]$_.id -eq $createResponseSnapshotId -and [string]$_.status -eq 'created' } | Select-Object -First 1
+      if ($candidate -and (TryParse-FlyUtc $candidate.created_at ([ref]$snapCreatedUtc))) {
         $snap = $candidate
         break
       }
     } else {
-      $newCreated = @($postSnaps | Where-Object {
-        ([string]$_.id) -notin $preIds -and
-        $_.status -eq 'created' -and
-        ([datetime]::Parse($_.created_at).ToUniversalTime()) -ge $reqEpoch
+      $newEntries = @($postSnaps | Where-Object { ([string]$_.id) -notin $preIds })
+      $newPending = @($newEntries | Where-Object { [string]$_.status -ne 'created' })
+      $newCreated = @($newEntries | Where-Object {
+        $cUtc = [datetime]::MinValue
+        ([string]$_.status -eq 'created') -and (TryParse-FlyUtc $_.created_at ([ref]$cUtc)) -and ($cUtc -ge $reqEpoch.AddSeconds(-2))
       })
-      $newPending = @($postSnaps | Where-Object {
-        ([string]$_.id) -notin $preIds -and $_.status -ne 'created'
-      })
+
+      if ($newEntries.Count -gt 1) {
+        throw "Ambiguous snapshot list diff: found $($newEntries.Count) new snapshots on $VolumeId."
+      }
       if ($newCreated.Count -eq 1 -and $newPending.Count -eq 0) {
         $snap = $newCreated[0]
-        $postIds = @($postSnaps | ForEach-Object { [string]$_.id } | Where-Object { $_ })
+        $null = TryParse-FlyUtc $snap.created_at ([ref]$snapCreatedUtc)
+        $postIds = [string[]]@($postSnaps | ForEach-Object { [string]$_.id } | Where-Object { $_ })
         break
-      }
-      if ($newCreated.Count -gt 1) {
-        throw "Ambiguous snapshot list diff: found $($newCreated.Count) new snapshots on $VolumeId."
       }
     }
   }
@@ -300,7 +369,11 @@ if ($DryRun) {
   }
 
   $snapshotId = [string]$snap.id
-  $snapshotCreatedAt = Format-UtcIso ([datetime]::Parse($snap.created_at))
+  $snapshotCreatedAt = Format-UtcIso $snapCreatedUtc
+  # Ensure snapshotRequestedAt <= snapshotCreatedAt even under 1-2s host clock skew
+  if ($snapCreatedUtc -lt $reqEpoch) {
+    $snapshotRequestedAt = Format-UtcIsoFlooredSecond $snapCreatedUtc
+  }
   $providerObservedAt = Format-UtcIso (Get-Date)
 
   if ($snap.PSObject.Properties.Name -contains 'size' -and $null -ne $snap.size -and "$($snap.size)" -match '^\d+$') {
@@ -312,7 +385,7 @@ if ($DryRun) {
     $postRequestSetDigest = Get-SnapshotIdSetDigest -Ids $postIds
   }
 
-  Write-Host "Snapshot ready: $snapshotId (created $snapshotCreatedAt, method=$SnapshotDiscoveryMethod)" -ForegroundColor Green
+  Write-Host "Snapshot ready: $snapshotId (created $snapshotCreatedAt, size=$storedSizeBytes, method=$SnapshotDiscoveryMethod)" -ForegroundColor Green
 }
 
 # 4. Sign production receipt (GitHub Actions - all 20 workflow_dispatch inputs)
@@ -384,12 +457,14 @@ if ($DryRun) {
   $null = Invoke-NativeCaptured -FilePath 'gh' -ArgumentList @('run', 'watch', "$($pubRun.databaseId)", '--exit-status') -Stream
 }
 
-# 6. Deploy to Fly.io
-Write-Step "Deploying digest-bound image to $App"
+# 6. Stage DEPLOYMENT_NONCE secret & deploy digest-bound image with fly.production.toml
+Write-Step "Staging DEPLOYMENT_NONCE and deploying digest-bound image to $App ($FlyConfig)"
 if ($DryRun) {
-  Write-Host "[DRY-RUN] $flyCmd deploy -a $App --image $targetImageRef"
+  Write-Host "[DRY-RUN] $flyCmd secrets set DEPLOYMENT_NONCE=$deploymentNonce --stage -a $App"
+  Write-Host "[DRY-RUN] $flyCmd deploy -c $FlyConfig -a $App --image $targetImageRef"
 } else {
-  $null = Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('deploy', '-a', $App, '--image', $targetImageRef) -Stream
+  $null = Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('secrets', 'set', "DEPLOYMENT_NONCE=$deploymentNonce", '--stage', '-a', $App) -Stream
+  $null = Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('deploy', '-c', $FlyConfig, '-a', $App, '--image', $targetImageRef) -Stream
 }
 
 # 7. Post-deploy health verification
