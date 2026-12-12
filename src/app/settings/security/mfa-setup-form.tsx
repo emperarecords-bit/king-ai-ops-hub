@@ -51,7 +51,8 @@ export function MfaSetupForm({
           </ol>
 
           <div className="flex justify-center rounded-md bg-white p-3">
-            {/* An <img> with an SVG data URI, never dangerouslySetInnerHTML — see toQrDataUri. */}
+            {/* An <img> with an SVG data URI; the QR markup is never injected into the DOM as raw
+                HTML, because an <svg> can carry a <script>. See toQrDataUri. */}
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={offer.qrCodeDataUri} alt="Two-factor setup QR code" width={180} height={180} />
           </div>

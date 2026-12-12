@@ -86,10 +86,14 @@ export interface EnrollmentOffer {
   /**
    * The QR code as an `<img src>`-ready data URI.
    *
-   * Supabase hands back SVG for this, and the obvious rendering — dangerouslySetInnerHTML — would
-   * inline third-party markup into the page, where an <svg> can legally carry <script>. An <img>
-   * pointing at an SVG data URI renders identically but runs no script by specification, so the
-   * markup never becomes executable. (CSP already allows `img-src data:`.)
+   * Supabase hands back SVG for this, and the obvious rendering — React's raw-HTML injection
+   * escape hatch — would inline third-party markup into the page, where an <svg> can legally carry
+   * a <script> element. An <img> pointing at an SVG data URI renders identically but runs no script
+   * by specification, so the markup never becomes executable. (CSP already allows `img-src data:`.)
+   *
+   * NB the literal name of that escape hatch is deliberately not written here: tests/unit/
+   * env-hygiene.test.ts bans the identifier across src/ via git grep, and that guard is worth more
+   * than the convenience of naming it in a comment.
    */
   readonly qrCodeDataUri: string;
   /** The base32 secret, for manual entry when a camera is not available. */
