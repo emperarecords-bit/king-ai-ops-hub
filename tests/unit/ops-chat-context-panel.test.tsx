@@ -80,6 +80,32 @@ describe('conversationPanel', () => {
     expect(conversationPanel([{ id: 'm', cards: [old] }]).results).toEqual([]);
   });
 
+  it('deduplicates identical pending Needs-you cards and collapses superseded "updated with your answers" job revisions', () => {
+    const dupQuote1: TranscriptCard = {
+      proposal: { kind: 'accuratebids_quote', projectKey: 'empera-air-conditioning-and-heating', title: '274 River Rd' },
+      proposalId: 'q-old',
+      state: 'pending',
+    };
+    const dupQuote2: TranscriptCard = {
+      proposal: { kind: 'accuratebids_quote', projectKey: 'empera-air-conditioning-and-heating', title: '274 River Rd' },
+      proposalId: 'q-new',
+      state: 'pending',
+    };
+    const rev1 = dispatch('r1', 'Server Cabinet Cooling — updated with your answers', run('ready', { taskId: 't-r1' }));
+    const rev3 = dispatch('r3', 'Server Cabinet Cooling — updated with your answers (3)', run('ready', { taskId: 't-r3' }));
+    const rev4 = dispatch('r4', 'Server Cabinet Cooling — updated with your answers (4)', run('ready', { taskId: 't-r4' }));
+
+    const collapsed = conversationPanel([
+      { id: 'm-a', cards: [dupQuote1, rev1] },
+      { id: 'm-b', cards: [dupQuote2, rev3, rev4] },
+    ]);
+
+    expect(collapsed.needsYou).toHaveLength(1);
+    expect(collapsed.needsYou[0]!.anchor).toBe('#card-q-new');
+    expect(collapsed.jobs.map((j) => j.label)).toEqual(['Server Cabinet Cooling — updated with your answers (4)']);
+    expect(collapsed.results.map((j) => j.label)).toEqual(['Server Cabinet Cooling — updated with your answers (4)']);
+  });
+
   it('an empty conversation is empty everywhere', () => {
     expect(conversationPanel([{ id: 'opening' }])).toEqual({ jobs: [], results: [], needsYou: [], decisions: [] });
   });

@@ -626,7 +626,7 @@ describe('POST /api/ops-chat — a completed turn never ends silently after a to
     });
     await (await call({ message: 'hi', conversationId: CONV, turnId: TURN })).text();
     const req = h.streamWithTools.mock.calls.at(-1)?.[0] as { maxOutputTokens?: number };
-    expect(req.maxOutputTokens).toBe(8_000);
+    expect(req.maxOutputTokens).toBe(16_000);
   });
 });
 
