@@ -77,7 +77,7 @@ export function opsChatClosingLine(proposalCount: number): string {
  * nothing wrong but the limit). A call that still hits the limit before saying anything is retried once with more
  * room by the provider's tool loop.
  */
-export const OPS_CHAT_MAX_OUTPUT_TOKENS = 12_000;
+export const OPS_CHAT_MAX_OUTPUT_TOKENS = 16_000;
 
 /**
  * Longest owner message (chars). Hub prod 2026-10-23: the owner pasted a whole Claude conversation about a job and it
