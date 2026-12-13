@@ -300,15 +300,26 @@ if ($DryRun) {
   Write-Host "[DRY-RUN] $flyCmd volumes snapshots list $VolumeId -a $DbApp --json"
   Write-Host "[DRY-RUN] $flyCmd volumes snapshots create $VolumeId -a $DbApp --json"
 } else {
-  $preJson = (Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('volumes', 'snapshots', 'list', $VolumeId, '-a', $DbApp, '--json')) -join "`n"
-  $preSnaps = Parse-JsonArray $preJson
+  # Union two consecutive baseline reads so Fly API replica lag never hides a historical snapshot
+  $preJson1 = (Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('volumes', 'snapshots', 'list', $VolumeId, '-a', $DbApp, '--json')) -join "`n"
+  Start-Sleep -Seconds 2
+  $preJson2 = (Invoke-NativeCaptured -FilePath $flyCmd -ArgumentList @('volumes', 'snapshots', 'list', $VolumeId, '-a', $DbApp, '--json')) -join "`n"
+  $preSnaps1 = Parse-JsonArray $preJson1
+  $preSnaps2 = Parse-JsonArray $preJson2
+  $preById = @{}
+  foreach ($s in @($preSnaps1) + @($preSnaps2)) {
+    if ($null -ne $s -and [string]$s.id) { $preById[[string]$s.id] = $s }
+  }
+  $preSnaps = @($preById.Values)
   # Fail closed if another snapshot is currently in-flight ('running') before we start
   $inFlight = @($preSnaps | Where-Object { [string]$_.status -ne 'created' })
   if ($inFlight.Count -gt 0) {
     $inFlightIds = ($inFlight | ForEach-Object { "$($_.id)($($_.status))" }) -join ', '
     throw "Refusing snapshot request while existing snapshot(s) on $VolumeId are still in-flight: $inFlightIds"
   }
-  $preIds = [string[]]@($preSnaps | ForEach-Object { [string]$_.id } | Where-Object { $_ })
+  $preIdSet = New-Object 'System.Collections.Generic.HashSet[string]'
+  foreach ($k in $preById.Keys) { $null = $preIdSet.Add([string]$k) }
+  $preIds = [string[]]@($preIdSet)
 
   # Floor to whole second so Fly's second-granularity created_at never predates snapshotRequestedAt
   $snapshotRequestedAt = Format-UtcIsoFlooredSecond (Get-Date)
@@ -345,7 +356,19 @@ if ($DryRun) {
         break
       }
     } else {
-      $newEntries = @($postSnaps | Where-Object { ([string]$_.id) -notin $preIds })
+      # Fold any late-appearing historical snapshot (created strictly >10s before snapshotRequestedAt) into baseline $preIdSet
+      foreach ($ps in $postSnaps) {
+        $psId = [string]$ps.id
+        if (-not $psId -or $preIdSet.Contains($psId)) { continue }
+        $psUtc = [datetime]::MinValue
+        if (([string]$ps.status -eq 'created') -and (TryParse-FlyUtc $ps.created_at ([ref]$psUtc)) -and ($psUtc -lt $reqEpoch.AddSeconds(-10))) {
+          Write-Host "Folding replica-lagged pre-existing snapshot into baseline: $psId (created $($ps.created_at) < requested $snapshotRequestedAt)" -ForegroundColor DarkYellow
+          $null = $preIdSet.Add($psId)
+        }
+      }
+      $preIds = [string[]]@($preIdSet)
+
+      $newEntries = @($postSnaps | Where-Object { ([string]$_.id) -and (-not $preIdSet.Contains([string]$_.id)) })
       $newPending = @($newEntries | Where-Object { [string]$_.status -ne 'created' })
       $newCreated = @($newEntries | Where-Object {
         $cUtc = [datetime]::MinValue
@@ -353,7 +376,8 @@ if ($DryRun) {
       })
 
       if ($newEntries.Count -gt 1) {
-        throw "Ambiguous snapshot list diff: found $($newEntries.Count) new snapshots on $VolumeId."
+        $detail = ($newEntries | ForEach-Object { "$($_.id)[status=$($_.status),created=$($_.created_at)]" }) -join ', '
+        throw "Ambiguous snapshot list diff: found $($newEntries.Count) new snapshots on $VolumeId ($detail)."
       }
       if ($newCreated.Count -eq 1 -and $newPending.Count -eq 0) {
         $snap = $newCreated[0]

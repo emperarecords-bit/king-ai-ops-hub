@@ -106,11 +106,16 @@ describe('extractAttachmentText', () => {
     expect(r.meta.pages).toBe(1);
   });
 
-  it('keeps a PDF with no text layer (e.g. a scan/blueprint) as ready for visual reading', async () => {
+  it('keeps a PDF with no text layer or only placeholder dots (e.g. a scan/blueprint) as ready for visual reading', async () => {
     const r = await extractAttachmentText('pdf', makePdf(null));
     expect(r.status).toBe('ready');
     expect(r.text).toBeNull();
     expect(r.error).toBeNull();
+
+    const dotted = await extractAttachmentText('pdf', makePdf('. . .   . . .   . . .'));
+    expect(dotted.status).toBe('ready');
+    expect(dotted.text).toBeNull();
+    expect(dotted.error).toBeNull();
   });
 
   it('extracts the paragraphs of a DOCX', async () => {

@@ -58,15 +58,15 @@ const REQ = { model: 'claude-sonnet-5', system: 's', turns: [{ role: 'user' as c
 const TOOLS = [{ name: 'propose_record_decision', description: 'd', inputSchema: { type: 'object', properties: {} } }];
 
 describe('Ops Chat tool loop — output room', () => {
-  it('Ops Chat now gets 8,000 output tokens (was 1,500)', () => {
-    expect(OPS_CHAT_MAX_OUTPUT_TOKENS).toBe(8_000);
+  it('Ops Chat now gets 12,000 output tokens (raised from 8,000 to prevent post-search mid-word cutoffs)', () => {
+    expect(OPS_CHAT_MAX_OUTPUT_TOKENS).toBe(12_000);
   });
 
   it('hit the limit before saying anything → retried ONCE with more room; the answer comes through', async () => {
     const { provider, create, budgets } = rig([silentCutOff(), textTurn('All three are prepared below.')]);
     const { text, done } = await drain(provider.streamWithTools(REQ, TOOLS, vi.fn()));
     expect(create).toHaveBeenCalledTimes(2);
-    expect(budgets).toEqual([8_000, 16_000]);
+    expect(budgets).toEqual([12_000, 24_000]);
     expect(text).toBe('All three are prepared below.');
     expect(done).toMatchObject({ kind: 'done', cutOff: false, roomRetried: true });
     expect(done.usage.outputTokens).toBe(8_000 + 5); // both calls counted
@@ -76,7 +76,7 @@ describe('Ops Chat tool loop — output room', () => {
     const { provider, budgets, runTool } = rig([toolCutOff(), textTurn('Done.')]);
     await drain(provider.streamWithTools(REQ, TOOLS, runTool));
     expect(runTool).not.toHaveBeenCalled();
-    expect(budgets).toEqual([8_000, 16_000]);
+    expect(budgets).toEqual([12_000, 24_000]);
   });
 
   it('cut off again after the retry → the turn ends flagged cutOff (no third call, no wrap-up guess)', async () => {

@@ -1529,7 +1529,19 @@ export function createOpsChatToolset(auth: AuthScope): OpsChatToolset {
         if (!a) return JSON.stringify({ error: 'No such attachment.' });
         if (a.kind === 'image') return JSON.stringify({ attachmentId: a.id, filename: a.filename, note: 'This is an image; it has no extracted text.' });
         if (a.status !== 'ready' || !a.extractedText) {
-          return JSON.stringify({ attachmentId: a.id, filename: a.filename, status: a.status, note: 'This file has no readable text.' });
+          const isVisualPdf =
+            a.kind === 'pdf' &&
+            a.status === 'ready' &&
+            (a.meta.pages ?? 0) <= ATTACHMENT_LIMITS.maxVisualPdfPages;
+          return JSON.stringify({
+            attachmentId: a.id,
+            filename: a.filename,
+            status: a.status,
+            visualDocumentAttached: isVisualPdf,
+            note: isVisualPdf
+              ? 'This PDF is a scanned/drawing document (e.g. blueprint or plan) with no embedded text layer. Its pages are attached directly to your visual context as a PDF document block — read room labels, dimensions, and layout visually from the document pages.'
+              : 'This file has no readable text.',
+          });
         }
         const slice = readAttachmentSlice(a, offset);
         return JSON.stringify({

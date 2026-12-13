@@ -122,9 +122,15 @@ export async function extractAttachmentText(kind: AttachmentKind, bytes: Buffer)
     const capped = capExtracted(raw);
     if (capped.truncated) meta.truncated = true;
     meta.chars = capped.text.length;
-    if (capped.text.trim().length === 0) {
+    const alnumCount = (capped.text.match(/[A-Za-z0-9]/g) ?? []).length;
+    const isPlaceholderOnlyPdf =
+      kind === 'pdf' &&
+      (meta.pages ?? 0) <= ATTACHMENT_LIMITS.maxVisualPdfPages &&
+      alnumCount < 16;
+    if (capped.text.trim().length === 0 || isPlaceholderOnlyPdf) {
       if (kind === 'pdf' && (meta.pages ?? 0) <= ATTACHMENT_LIMITS.maxVisualPdfPages) {
-        // Scanned or vector-only PDF (e.g. blueprints): no text layer, but readable visually by the model.
+        // Scanned, vector-only, or placeholder-dot PDF (e.g. blueprints): route to native visual reading.
+        meta.chars = 0;
         return { status: 'ready', text: null, error: null, meta };
       }
       return { status: 'unsupported', text: null, error: 'No readable text was found in this file.', meta };

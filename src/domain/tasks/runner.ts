@@ -1362,7 +1362,7 @@ async function executeAndFinalize(
     // AMBIGUOUS provider outcome (timeout/transport/partial) during primary/review/revision → the remote may
     // have executed + charged: fail closed to reconciliation, never a rebill or a fabricated zero-cost result.
     if (err instanceof AmbiguousProviderOutcomeSignal) {
-      return finalizeReconciliation(ctx, runId, taskId, err.stepNumber, 'ambiguous_provider_outcome');
+      return finalizeReconciliation(ctx, runId, taskId, err.stepNumber, 'ambiguous_provider_outcome', err.providerKind, err.startedStreaming);
     }
     if (err instanceof ReconciliationRequiredSignal) {
       return finalizeReconciliation(ctx, runId, taskId, err.stepNumber);
@@ -1409,7 +1409,7 @@ async function executeAndFinalize(
       // Extraction lives inside the reliability boundary now: an ambiguous provider outcome, an uncertain
       // extraction dispatch, a cooperative cancel at the boundary, or a lost lease resolves like an engine step.
       if (err instanceof AmbiguousProviderOutcomeSignal) {
-        return finalizeReconciliation(ctx, runId, taskId, err.stepNumber, 'ambiguous_provider_outcome');
+        return finalizeReconciliation(ctx, runId, taskId, err.stepNumber, 'ambiguous_provider_outcome', err.providerKind, err.startedStreaming);
       }
       if (err instanceof ReconciliationRequiredSignal) {
         return finalizeReconciliation(ctx, runId, taskId, err.stepNumber);
@@ -1861,7 +1861,15 @@ async function finalizeReconciliation(
   taskId: string,
   stepNumber: number,
   reason: 'uncertain_dispatch_on_resume' | 'ambiguous_provider_outcome' = 'uncertain_dispatch_on_resume',
+  providerKind?: string,
+  startedStreaming?: boolean,
 ): Promise<RunOutcome> {
+  const targetLabel = providerKind
+    ? `${providerKind} AI model call, step ${stepNumber}${startedStreaming ? ', partial stream' : ''}`
+    : `AI model call, step ${stepNumber}`;
+  const clearMessage =
+    `Uncertain AI model API outcome (${targetLabel}) — an LLM request timed out or dropped mid-flight, so AI token usage was not recorded in the Hub ledger (no bank account, card, Stripe, or AccurateBids customer charge is involved; no automatic retry).`;
+
   return withTenant(ctx, async (tx) => {
     const run = (await tx.select({ state: runs.reliabilityState }).from(runs).where(eq(runs.id, runId)).limit(1))[0];
     if (run && isTerminalReliability(run.state)) return terminalOutcome(tx, runId, taskId, run.state!);
@@ -1870,8 +1878,7 @@ async function finalizeReconciliation(
       .set({
         status: 'failed',
         reliabilityState: 'reconciliation_required',
-        errorMessage:
-          'Uncertain provider outcome — a step was dispatched but its remote result and any external charge are unknown. Manual reconciliation required (no automatic retry, no rebill).',
+        errorMessage: clearMessage,
         finishedAt: new Date(),
         updatedAt: new Date(),
       })
@@ -1881,14 +1888,22 @@ async function finalizeReconciliation(
       action: 'run.uncertain_outcome_detected',
       entityType: 'run',
       entityId: runId,
-      detail: { stepNumber, reason, remoteOutcome: 'unknown', externalChargeKnown: false },
+      detail: {
+        stepNumber,
+        reason,
+        providerKind: providerKind ?? 'llm_provider_unknown',
+        startedStreaming: Boolean(startedStreaming),
+        chargeScope: 'ai_model_tokens_only',
+        remoteOutcome: 'unknown',
+        externalChargeKnown: false,
+      },
     });
     await enqueueNotificationSafe(tx, ctx, {
       eventType: 'run_reconciliation_required',
       entityType: 'run',
       entityId: runId,
-      title: 'A run needs manual reconciliation',
-      body: 'A run had an uncertain provider outcome — a step was dispatched but its remote result and any external charge are unknown. It will not retry automatically; manual reconciliation is required.',
+      title: 'An AI model run needs manual review',
+      body: clearMessage,
     });
     return { runId, status: 'reconciliation_required', failureReason: 'reconciliation_required' };
   });
