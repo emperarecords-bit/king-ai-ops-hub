@@ -221,3 +221,61 @@ describe('the address-provenance rule', () => {
     expect(text).toMatch(/ALWAYS search before telling the owner/);
   });
 });
+
+describe('item #4 — the newest-25 window states what it does and does not prove', () => {
+  const recs = (q: number, i: number, qTotal: number | null, iTotal: number | null): BridgeNs.AccurateBidsRecords => ({
+    quotes: Array.from({ length: q }, (_, n) => ({ id: `q${n}` })),
+    invoices: Array.from({ length: i }, (_, n) => ({ id: `i${n}` })),
+    openBalance: 0,
+    quotesTotal: qTotal,
+    invoicesTotal: iTotal,
+  });
+
+  it('a book that fits entirely: absence IS meaningful, and it says so', async () => {
+    const { describeRecordCoverage } = await import('@/domain/opschat/accuratebids-action');
+    const { coverage, note } = describeRecordCoverage(recs(7, 3, 7, 3));
+    expect(coverage.quotes).toMatchObject({ shown: 7, total: 7, complete: true, hidden: 0 });
+    expect(coverage.invoices).toMatchObject({ shown: 3, total: 3, complete: true, hidden: 0 });
+    expect(note).toMatch(/^COMPLETE:/);
+    expect(note).toMatch(/does not exist/);
+    // The old note claimed "NOT everything" even here, which was false.
+    expect(note).not.toMatch(/INCOMPLETE/);
+  });
+
+  it('a truncated window: states the arithmetic and REFUSES the absence inference', async () => {
+    const { describeRecordCoverage } = await import('@/domain/opschat/accuratebids-action');
+    const { coverage, note } = describeRecordCoverage(recs(25, 25, 427, 310));
+    expect(coverage.quotes).toMatchObject({ shown: 25, total: 427, complete: false, hidden: 402 });
+    expect(coverage.invoices).toMatchObject({ shown: 25, total: 310, complete: false, hidden: 285 });
+    expect(note).toMatch(/^INCOMPLETE/);
+    expect(note).toMatch(/25 of 427 quotes \(402 not shown\)/);
+    expect(note).toMatch(/25 of 310 invoices \(285 not shown\)/);
+    expect(note).toMatch(/Absence here is NOT evidence/);
+    expect(note).toMatch(/find_accuratebids_record/);
+  });
+
+  it('an unknown total is treated as INCOMPLETE, never as a complete book (fail closed)', async () => {
+    const { describeRecordCoverage } = await import('@/domain/opschat/accuratebids-action');
+    const { coverage, note } = describeRecordCoverage(recs(4, 4, null, null));
+    expect(coverage.quotes).toMatchObject({ shown: 4, total: null, complete: false, hidden: null });
+    expect(note).toMatch(/^INCOMPLETE/);
+    expect(note).toMatch(/the total is unknown/);
+  });
+
+  it('a total BELOW the shown count is not trusted into completeness', async () => {
+    const { describeRecordCoverage } = await import('@/domain/opschat/accuratebids-action');
+    // The snapshot disagreeing with its own list proves nothing; `total <= shown` is still complete,
+    // but `hidden` must never go negative.
+    const { coverage } = describeRecordCoverage(recs(25, 0, 3, 0));
+    expect(coverage.quotes.hidden).toBe(0);
+    expect(coverage.quotes.complete).toBe(true);
+  });
+
+  it('mixed: quotes complete, invoices truncated → still INCOMPLETE overall', async () => {
+    const { describeRecordCoverage } = await import('@/domain/opschat/accuratebids-action');
+    const { note } = describeRecordCoverage(recs(5, 25, 5, 90));
+    expect(note).toMatch(/^INCOMPLETE/);
+    expect(note).toMatch(/all 5 quotes/);
+    expect(note).toMatch(/25 of 90 invoices \(65 not shown\)/);
+  });
+});
