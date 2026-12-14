@@ -69,8 +69,10 @@ export function cardLabelOf(kind: string, proposal: Record<string, unknown>): st
       return `dispatch "${str(p.title, TITLE_MAX) ?? 'task'}"${str(p.agentName) ? ` to ${str(p.agentName)}` : ''}`;
     case 'answer_question':
       return `answer question ${str(p.questionId, 36) ?? ''}`.trim();
-    case 'record_decision':
-      return `record decision "${str(p.title, TITLE_MAX) ?? 'decision'}" on "${str(p.taskTitle, TITLE_MAX) ?? 'task'}"`;
+    case 'record_decision': {
+      const on = str(p.taskTitle, TITLE_MAX);
+      return `record decision "${str(p.title, TITLE_MAX) ?? 'decision'}"${on ? ` on "${on}"` : ' workspace-wide'}`;
+    }
     case 'accept_decisions':
       return Array.isArray(p.decisions) ? `accept ${p.decisions.length} extracted decision(s)` : 'accept extracted decisions';
     case 'record_batch': {
@@ -119,10 +121,14 @@ function doneText(c: StoredCard): string {
       : 'CONFIRMED by the owner — no record of what was saved';
   }
   if (c.kind === 'record_decision' || c.kind === 'accept_decisions') {
-    // Recorded as accepted guidance on the job's task: later runs of that task and its update card carry it.
-    return Array.isArray(r.decisionIds) && r.decisionIds.length > 0
-      ? 'CONFIRMED by the owner — decision recorded (later runs of the task and its update card carry it)'
-      : 'CONFIRMED by the owner — no record of what was saved';
+    // Recorded as accepted guidance. On a job's task: later runs of that task and its update card carry it.
+    // Workspace-wide (record_decision with no task): every run in the workspace is given it instead — saying
+    // "later runs of the task" there would name a task that does not exist.
+    const workspaceWide = c.kind === 'record_decision' && !str(c.proposal.taskTitle);
+    if (!(Array.isArray(r.decisionIds) && r.decisionIds.length > 0)) return 'CONFIRMED by the owner — no record of what was saved';
+    return workspaceWide
+      ? 'CONFIRMED by the owner — decision recorded workspace-wide (every run in this workspace is given it)'
+      : 'CONFIRMED by the owner — decision recorded (later runs of the task and its update card carry it)';
   }
   const executed = Boolean(str(r.outcome) || str(r.jobId) || (c.kind === 'dispatch_task' && str(r.taskId)));
   return executed

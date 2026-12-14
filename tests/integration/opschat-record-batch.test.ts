@@ -167,17 +167,45 @@ describe.skipIf(!available)('one-tap batch: answers + decisions', () => {
     expect(ds).toHaveLength(0); // rolled back
   });
 
-  it('refusals at preparation: a question from another workspace or already answered, decisions without a task, too many items', async () => {
+  it('refusals at preparation: a question from another workspace or already answered, too many items', async () => {
     const t = await seedTask('Server Cabinet Cooling — batch refusals');
     const answered = await seedQuestion(t.id, t.runId, 'Already answered?');
     await db.update(ownerQuestions).set({ status: 'answered', answer: 'x', answeredBy: owner.userId, answeredAt: new Date() }).where(eq(ownerQuestions.id, answered));
     const ts = toolset();
     expect(await run(ts, 'propose_record_batch', { project: rec.key, answers: [{ questionId: answered, answer: 'y' }] })).toHaveProperty('error');
     expect(await run(ts, 'propose_record_batch', { project: rec.key, answers: [{ questionId: randomUUID(), answer: 'y' }] })).toHaveProperty('error');
-    expect(await run(ts, 'propose_record_batch', { project: rec.key, decisions: [{ title: 'a', statement: 'b' }] })).toMatchObject({ error: expect.stringContaining('task is required') });
     const many = Array.from({ length: 13 }, (_, i) => ({ title: `d${i}`, statement: 's' }));
     expect(await run(ts, 'propose_record_batch', { project: rec.key, task: t.id, decisions: many })).toMatchObject({ error: expect.stringContaining('At most 12') });
     expect(await run(ts, 'propose_record_batch', { project: rec.key })).toMatchObject({ error: expect.stringContaining('at least one') });
     expect(ts.getProposals()).toHaveLength(0);
+  });
+
+  /**
+   * A batch WITHOUT a task used to be refused ("task is required when recording decisions") — this test asserted that
+   * refusal. The requirement was artificial: it made workspace canon unrecordable until the work it governs existed.
+   * Now such a batch records workspace-wide guidance, so the refusal became the positive case below.
+   */
+  it('decisions with NO task: recorded together as accepted workspace-wide guidance, not refused', async () => {
+    const ts = toolset();
+    const r = await run(ts, 'propose_record_batch', {
+      project: rec.key,
+      answers: [],
+      decisions: [
+        { title: 'Series canon boundary', statement: 'This workspace is the Ivo & Seli series; the Elias/Rowan property is frozen.' },
+        { title: 'Episode naming', statement: 'Episode files are named by arc, never by date.' },
+      ],
+    });
+    expect(r).toMatchObject({ prepared: true });
+    expect(String(r.note)).toContain('WORKSPACE-WIDE');
+
+    const res = await confirm(await storeCard(ts.getProposals()[0]));
+    expect(res.state).toBe('done');
+    expect(res.executed).toMatchObject({ outcome: 'recorded' });
+    const ids = res.executed!.decisionIds!;
+    expect(ids).toHaveLength(2);
+    for (const id of ids) {
+      const [d] = await db.select().from(decisions).where(eq(decisions.id, id));
+      expect(d).toMatchObject({ status: 'accepted', applicability: 'guidance', scope: 'workspace', scopeTaskId: null, originatingTaskId: null });
+    }
   });
 });

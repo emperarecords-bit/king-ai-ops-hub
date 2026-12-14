@@ -173,7 +173,7 @@ type Proposal =
       updateOf?: { taskId: string; taskTitle: string; runId: string; decisions: number };
     }
   | { kind: 'rerun_task'; projectKey: string; workspaceName: string; taskId: string; taskTitle: string }
-  | { kind: 'record_decision'; projectKey: string; workspaceName: string; taskId: string; taskTitle: string; title: string; statement: string }
+  | { kind: 'record_decision'; projectKey: string; workspaceName: string; taskId: string | null; taskTitle: string | null; title: string; statement: string }
   | {
       kind: 'accept_decisions';
       projectKey: string;
@@ -518,7 +518,7 @@ function doneLabel(p: Proposal, result?: CardResult): string {
       if (result?.outcome === 'started') return `âœ“ "${p.taskTitle}": ${result.message ?? 're-run started as a new attempt.'}`;
       return `âœ“ Re-run requested for "${p.taskTitle}".`;
     case 'record_decision':
-      return `âœ“ Recorded â€” later runs of "${p.taskTitle}" will be given it.`;
+      return `âœ“ Recorded â€”${p.taskTitle ? ` later runs of "${p.taskTitle}" will be given it.` : ` every run in ${p.workspaceName} will be given it.`}`;
     case 'accept_decisions':
       return `âœ“ Accepted ${p.decisions.length} decision${p.decisions.length === 1 ? '' : 's'} in ${p.workspaceName}.`;
     case 'record_batch':
@@ -1624,7 +1624,14 @@ export function OpsChatClient({
                             <p className="mt-1 text-sm font-semibold">{p.title}</p>
                             <p className="mt-1 whitespace-pre-wrap text-sm">{p.statement}</p>
                             <p className="mt-1 text-xs text-[var(--muted)]">
-                              For &ldquo;{p.taskTitle}&rdquo;. Every later run of this job will be given it. Uses no tokens.
+                              {p.taskTitle ? (
+                                <>For &ldquo;{p.taskTitle}&rdquo;. Every later run of this job will be given it. Uses no tokens.</>
+                              ) : (
+                                <>
+                                  Workspace-wide in {p.workspaceName} &mdash; no job. Every run in this workspace will be given it, including jobs that do not
+                                  exist yet. Uses no tokens.
+                                </>
+                              )}
                             </p>
                           </>
                         ) : p.kind === 'record_batch' ? (

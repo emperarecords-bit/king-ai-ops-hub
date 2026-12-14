@@ -628,7 +628,7 @@ export async function deferCandidate(tx: DbTx, ctx: TenantContext, id: string): 
 
 interface ScoredDecision extends DecisionRow {
   score: number;
-  /** Why this decision was eligible for the run: 'task' | 'objective' | 'reference'. */
+  /** Why this decision was eligible for the run: 'task' | 'objective' | 'reference' | 'workspace'. */
   reason: string;
   supersedes: { title: string }[];
 }
@@ -636,8 +636,9 @@ interface ScoredDecision extends DecisionRow {
 /**
  * Retrieves up to MAX_DECISIONS ACCEPTED decisions relevant to the run, ranked
  * deterministically by (1) same originating task, (2) same objective's tasks,
- * (3) shared document reference, (4) recency. Superseded decisions are never
- * retrieved, so they can never outrank their replacement. Tenant-scoped.
+ * (3) shared document reference, (4) un-anchored workspace guidance, (5) recency.
+ * Superseded decisions are never retrieved, so they can never outrank their
+ * replacement. Tenant-scoped.
  */
 export async function selectRelevantDecisions(
   tx: DbTx,
@@ -734,6 +735,17 @@ export async function selectRelevantDecisions(
         } else if (r.supportingRefs.some((ref) => args.docPaths.has(ref))) {
           relationship = 10;
           reason = 'reference';
+        } else if (r.originatingTaskId == null) {
+          // UN-ANCHORED workspace guidance — the owner stated it for the whole workspace, before any
+          // task existed to hang it on (e.g. a canon boundary: "this workspace is Ivo & Seli; the
+          // Elias/Rowan property is frozen and must never be mixed in"). There is no provenance to
+          // narrow by, so the declared scope IS the boundary and the query above already confined it
+          // to this workspace. Lowest tier on purpose: job-specific guidance always outranks it, and
+          // the gap to the next tier (1 → 10) exceeds the max recency boost (5), so this can never
+          // invert a more specific decision. Without this branch such a decision scores 0 and reaches
+          // no run at all — recorded, confirmed, and silently inert.
+          relationship = 1;
+          reason = 'workspace';
         }
       }
       return { r, relationship, reason };

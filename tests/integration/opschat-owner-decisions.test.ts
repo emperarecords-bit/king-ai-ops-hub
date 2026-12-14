@@ -189,4 +189,53 @@ describe.skipIf(!available)('owner decisions that runs use', () => {
     expect((await run(viewer, 'propose_record_decision', { project: rec.key, task: t.id, title: 'x', statement: 'y' })).error).toMatch(/admin/);
     expect(viewer.getProposals()).toHaveLength(0);
   });
+
+  /**
+   * Canon the owner states for the WHOLE workspace, before the work it governs exists. Recording it used to be
+   * impossible (the tool demanded a task), which forced dispatch-first-correct-after. The schema fix alone is not
+   * enough: an un-anchored workspace decision has no provenance task and no matching doc ref, so before this change
+   * selectRelevantDecisions scored it 0 and it reached NO run — recorded, confirmed, and silently inert.
+   */
+  it('canon with NO task: accepted workspace guidance, reaches an unrelated run in the workspace, and never outranks the job it shares a run with', async () => {
+    const ts = toolset();
+    const statement = 'This workspace is the Ivo & Seli series. The Elias/Rowan property is frozen and must never be mixed in.';
+    expect(await run(ts, 'propose_record_decision', { project: rec.key, title: 'Series canon boundary', statement })).toMatchObject({ prepared: true, scope: 'workspace' });
+
+    const r = await confirm(await storeCard(ts.getProposals()[0]));
+    expect(r.state).toBe('done');
+    const [canon] = await db.select().from(decisions).where(eq(decisions.id, r.executed!.decisionIds![0]!));
+    expect(canon).toMatchObject({
+      status: 'accepted',
+      applicability: 'guidance',
+      scope: 'workspace',
+      scopeTaskId: null,
+      scopeObjectiveId: null,
+      originatingTaskId: null,
+      authorLabel: 'Owner (Ops Chat)',
+    });
+
+    // A task created AFTER the canon, with no connection to it, is still given it — that is the whole point.
+    const later = await seedTask('Episode 2 — storyboard pass');
+    await db.update(tasks).set({ status: 'pending' }).where(eq(tasks.id, later.id));
+    const select = (taskId: string) =>
+      withTenant(owner, (tx) => selectRelevantDecisions(tx, owner, { currentTaskId: taskId, currentObjectiveId: null, objectiveTaskIds: [], docPaths: new Set() }));
+    const got = await select(later.id);
+    expect(got.map((x) => x.id)).toContain(canon!.id);
+    expect(got.find((x) => x.id === canon!.id)!.reason).toBe('workspace');
+
+    // Scope is still a boundary, not a priority: a decision recorded ON this job outranks workspace canon.
+    const ts2 = toolset();
+    await run(ts2, 'propose_record_decision', { project: rec.key, task: later.id, title: 'Shot length', statement: 'Hold every establishing shot for 4 seconds.' });
+    const r2 = await confirm(await storeCard(ts2.getProposals()[0]));
+    const jobDecisionId = r2.executed!.decisionIds![0]!;
+    const ranked = await select(later.id);
+    expect(ranked.map((x) => x.id).indexOf(jobDecisionId)).toBeLessThan(ranked.map((x) => x.id).indexOf(canon!.id));
+
+    // …and a decision scoped to ANOTHER job does not leak into this run (the workspace fix widened nothing else).
+    const other = await seedTask('Episode 7 — colour grade');
+    const ts3 = toolset();
+    await run(ts3, 'propose_record_decision', { project: rec.key, task: other.id, title: 'Grade LUT', statement: 'Use the warm LUT for episode 7 only.' });
+    const r3 = await confirm(await storeCard(ts3.getProposals()[0]));
+    expect((await select(later.id)).map((x) => x.id)).not.toContain(r3.executed!.decisionIds![0]!);
+  });
 });
