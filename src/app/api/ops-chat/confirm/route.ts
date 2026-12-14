@@ -11,7 +11,7 @@ import { serverEnv } from '@/lib/env.server';
 import { answerOwnerQuestion } from '@/domain/questions/questions';
 import { decideApproval } from '@/domain/approvals/approvals';
 import { executeApprovedIfEligible } from '@/domain/execution/execute-on-approval';
-import { createTask } from '@/domain/tasks/tasks';
+import { createTask, parkTask } from '@/domain/tasks/tasks';
 import { enqueueRun, requestRerun, RerunRefusedError } from '@/domain/jobs/jobs';
 import { listAgents } from '@/domain/agents/agents';
 import { assertUpdateCardCurrent } from '@/domain/opschat/update-card';
@@ -108,6 +108,17 @@ const ActionBody = z.discriminatedUnion('action', [
     action: z.literal('rerun_task'),
     projectKey: z.string().min(1),
     taskId: z.string().uuid(),
+  }),
+  z.object({
+    // Item #3 — PARK work: the same task a dispatch card would create, with no run queued. Deliberately the
+    // same shape as `dispatch_task` minus `updateOf` (an update card exists to re-run stale work, which a
+    // parked task by definition has never done).
+    action: z.literal('park_task'),
+    projectKey: z.string().min(1),
+    title: z.string().trim().min(1).max(200),
+    instructions: z.string().trim().min(1).max(32_000),
+    agentId: z.string().uuid(),
+    reviewerAgentId: z.string().uuid().nullish(),
   }),
   z.object({
     action: z.literal('record_decision'),
@@ -219,6 +230,7 @@ const KIND_TO_ACTION: Record<string, z.infer<typeof ActionBody>['action']> = {
   answer_question: 'answer_question',
   decide_approval: 'decide_approval',
   dispatch_task: 'dispatch_task',
+  park_task: 'park_task',
   rerun_task: 'rerun_task',
   record_decision: 'record_decision',
   accept_decisions: 'accept_decisions',
@@ -413,6 +425,44 @@ async function runAction(body: z.infer<typeof ActionBody>, ctx: TenantContext, p
         addedDecisions: created.addedDecisions,
       };
     }
+    case 'park_task': {
+      // Agent truth applies to a parked task too: the card names who OWNS the work, and that owner is pinned on
+      // the row now (P1a validates it again inside createTask). Re-checked here for the same reason dispatch
+      // re-checks it — a card showing an agent who has since been disabled or unassigned must not silently
+      // create work under someone else's name. Nothing is created when it fails.
+      const ags = await withTenant(ctx, (tx) => listAgents(tx, ctx));
+      const agent = ags.find((a) => a.id === body.agentId && a.enabled && a.role === 'primary');
+      if (!agent) {
+        throw new AppError('conflict', 'The agent on this card is no longer available — ask Ops Chat for a new card. Nothing was created.');
+      }
+      const reviewer = body.reviewerAgentId ? ags.find((a) => a.id === body.reviewerAgentId && a.enabled && a.role === 'reviewer') : null;
+      if (body.reviewerAgentId && !reviewer) {
+        throw new AppError('conflict', 'The reviewer on this card is no longer available — ask Ops Chat for a new card. Nothing was created.');
+      }
+      const parked = await withTenant(ctx, (tx) =>
+        parkTask(tx, ctx, {
+          title: body.title,
+          input: body.instructions,
+          providerSelection: agent.provider,
+          reviewEnabled: Boolean(reviewer),
+          modelTier: 'standard',
+          flagshipCategory: null,
+          objectiveId: null,
+          scheduleId: null,
+          primaryAgentId: agent.id,
+          reviewerAgentId: reviewer?.id ?? null,
+          opsChatProposalId: proposalId,
+        }),
+      );
+      return {
+        // `outcome` is set so the card reads as EXECUTED rather than "no execution record" — parking IS the
+        // action here, and it completed. There is deliberately no jobId: nothing was queued.
+        outcome: 'parked',
+        taskId: parked,
+        agentName: agent.name,
+        reviewerName: reviewer?.name ?? null,
+      };
+    }
     case 'rerun_task': {
       // A re-run is a real NEW attempt or an explicit refusal — never a job drained with no run while the card
       // says "re-run queued" (server-cooling evidence, 2026-10-19 17:19). See requestRerun.
@@ -429,7 +479,13 @@ async function runAction(body: z.infer<typeof ActionBody>, ctx: TenantContext, p
       return r.status === 'started'
         ? {
             outcome: 'started',
-            message: `Re-run started as a new attempt${r.previousStatus === 'completed' || r.previousStatus === 'failed' ? ` (the previous ${r.previousStatus} run and its result are kept)` : ''}.`,
+            // A task with NO prior run is not being "re-run" — it is running for the FIRST time. That is the
+            // normal way a PARKED task is started (item #3), and calling it a re-run would tell the owner a
+            // previous attempt existed. `previousRunId === null` is the authoritative test: no run rows exist.
+            message:
+              r.previousRunId === null
+                ? 'Started — this task had not run before, so this is its first run.'
+                : `Re-run started as a new attempt${r.previousStatus === 'completed' || r.previousStatus === 'failed' ? ` (the previous ${r.previousStatus} run and its result are kept)` : ''}.`,
             taskId: r.taskId,
             jobId: r.jobId,
             previousRunId: r.previousRunId,

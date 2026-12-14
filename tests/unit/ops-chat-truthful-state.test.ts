@@ -80,6 +80,19 @@ describe('cardStateLines — 22:36 case', () => {
     );
     expect(cardStateLines([card({ kind: 'answer_question', proposal: { questionId: 'q' }, result: null })])).toMatch(/answer recorded/);
   });
+  it('a PARKED task never reads as run: created-and-not-started, not "executed"', () => {
+    // Item #3. The generic executed-line would be read by the model as "the work ran" — the same false-progress
+    // claim #253-#255 existed to stop. A park card must say both halves: created, and deliberately not started.
+    const parked = cardStateLines([card({ kind: 'park_task', proposal: { title: 'True North deposits' }, result: { outcome: 'parked', taskId: 't-parked' } })]);
+    expect(parked).toMatch(/PARKED: created and deliberately NOT started/);
+    expect(parked).toMatch(/no run, no tokens spent/);
+    expect(parked).not.toMatch(/and executed/);
+    // No task id ⇒ no proof anything was created; never claim a parked task exists.
+    expect(cardStateLines([card({ kind: 'park_task', proposal: { title: 'X' }, result: { outcome: 'parked' } })])).toMatch(
+      /no record of a parked task being created/,
+    );
+  });
+
 
   it('pending / cancelled / stale (with reason) are each stated plainly; no cards → nothing appended', () => {
     expect(cardStateLines([card({ state: 'pending' })])).toMatch(/NOT confirmed — still waiting for the owner/);

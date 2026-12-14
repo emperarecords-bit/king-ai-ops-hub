@@ -164,6 +164,22 @@ export type OpsChatProposal =
       readonly updateOf?: { readonly taskId: string; readonly taskTitle: string; readonly runId: string; readonly decisions: number; readonly decisionIds: readonly string[]; readonly taskIds: readonly string[]; readonly siblingRuns: readonly { readonly taskId: string; readonly runId: string }[]; readonly approvedIds?: readonly string[]; readonly constraintIds?: readonly string[] };
     }
   | {
+      /**
+       * Item #3 — PARK work: record it as a task and start nothing. Same identity fields as a dispatch card (the
+       * owner is pinned now, so parked work still has an owner), without `updateOf`: an update card exists to
+       * redo stale work, and parked work has never run.
+       */
+      readonly kind: 'park_task';
+      readonly projectKey: string;
+      readonly workspaceName: string;
+      readonly title: string;
+      readonly instructions: string;
+      readonly agentId: string;
+      readonly agentName: string;
+      readonly reviewerAgentId?: string | null;
+      readonly reviewerName?: string | null;
+    }
+  | {
       readonly kind: 'rerun_task';
       readonly projectKey: string;
       readonly workspaceName: string;
@@ -336,6 +352,10 @@ export function proposalKey(p: OpsChatProposal): string {
       return `srf:${p.projectKey}:${p.repoFullName}:${[...p.paths].sort().join(',')}`;
     case 'dispatch_task':
       return `d:${p.projectKey}:${p.title.toLowerCase()}`;
+    // A DISTINCT prefix from dispatch's `d:` on purpose: parking work and then starting that same work are two
+    // different decisions, so the same title must not collapse a park card and a dispatch card into one.
+    case 'park_task':
+      return `pk:${p.projectKey}:${p.title.toLowerCase()}`;
     case 'github_pr':
       return `gh:${p.projectKey}:${p.repo}:${p.branch.toLowerCase()}`;
     case 'github_merge':
@@ -710,6 +730,21 @@ export const OPS_CHAT_TOOLS: readonly ToolSpec[] = [
         project: { type: 'string', description: 'Workspace name or key.' },
         title: { type: 'string', description: 'Short task title.' },
         instructions: { type: 'string', description: 'What the agent should do.' },
+        agent: { type: 'string', description: 'Exact agent name (from list_agents) that owns the task. Required when the workspace has more than one agent.' },
+      },
+      required: ['project', 'title', 'instructions'],
+    },
+  },
+  {
+    name: 'propose_park_task',
+    description:
+      'Prepare to PARK work in a workspace — create a task and start NOTHING, FOR THE OWNER TO CONFIRM. Spends NO money: no AI run is queued, now or later, until the owner separately asks to start it. Use it when the owner wants something RECORDED as work to do rather than done now: a commitment, a figure, a follow-up, an instruction for later, or anything they say to "note", "park", "log", "keep", "remember", "add to the list", or "do later". Prefer this over propose_dispatch_task whenever the owner has not asked for the work to be DONE yet — parking is the cheap, reversible choice. Prefer propose_record_decision instead when the owner is stating a CONSTRAINT or RULE that should govern other work (a figure to size to, a naming rule) rather than a unit of work to do. Give a short title and the detail in instructions — write the detail in full, because this is where it will live. Name the agent that owns it with its exact name from list_agents (required when the workspace has more than one agent); the owner is pinned now so parked work still has an owner, but nothing runs. After it is confirmed, say it is PARKED and NOT started — never that it is queued, running or done.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Workspace name or key.' },
+        title: { type: 'string', description: 'Short task title.' },
+        instructions: { type: 'string', description: 'The full detail to keep — what the work is, including any figures or commitments the owner stated.' },
         agent: { type: 'string', description: 'Exact agent name (from list_agents) that owns the task. Required when the workspace has more than one agent.' },
       },
       required: ['project', 'title', 'instructions'],
@@ -1780,6 +1815,48 @@ export function createOpsChatToolset(auth: AuthScope): OpsChatToolset {
             (reviewer ? `, reviewed by ${reviewer.name}` : ` — ${UNREVIEWED_DRAFT_NOTE}`) +
             `. When you describe it, name exactly "${agent.name}" — that is the agent on the card and the one that will run. ` +
             'This will START an AI run (uses tokens) only after the owner confirms. Do NOT claim it is running yet.',
+        });
+      }
+      case 'propose_park_task': {
+        const p = resolveProject(auth.projects, argStr(input, 'project'));
+        if (!p) return JSON.stringify({ error: 'No workspace matched that name/key.' });
+        if (p.projectRole !== 'admin') {
+          return JSON.stringify({ error: 'You must be an admin of that workspace to park work.' });
+        }
+        const title = argStr(input, 'title');
+        const instructions = argStr(input, 'instructions');
+        if (!title || !instructions) return JSON.stringify({ error: 'title and instructions are required.' });
+        if (instructions.length > 32_000) return JSON.stringify({ error: 'Instructions too long (max 32000 chars).' });
+        const agentRef = argStr(input, 'agent');
+        const ctx = ctxFor(auth, p);
+        // Same agent truth as dispatch: no silent default and no ambiguous substring pick, because the owner
+        // pinned on a parked task is the owner the card names — and is who it would run as when started later.
+        const { resolution, reviewer } = await withTenant(ctx, async (tx) => {
+          const ags = await listAgents(tx, ctx);
+          return { resolution: resolveDispatchAgent(ags, agentRef), reviewer: pickDispatchReviewer(ags) };
+        });
+        if (!resolution.ok) return JSON.stringify({ error: resolution.error, agents: resolution.candidates });
+        const agent = resolution.agent;
+        addProposal({
+          kind: 'park_task',
+          projectKey: p.key,
+          workspaceName: p.name,
+          title,
+          instructions,
+          agentId: agent.id,
+          agentName: agent.name,
+          reviewerAgentId: reviewer?.id ?? null,
+          reviewerName: reviewer?.name ?? null,
+        });
+        return JSON.stringify({
+          prepared: true,
+          agent: agent.name,
+          reviewer: reviewer?.name ?? null,
+          note:
+            `Prepared for the owner to confirm: PARK "${title}" in ${p.name}, owned by ${agent.name}. ` +
+            'On confirm it is SAVED AS WORK TO DO and NOT started: no AI run is queued and no tokens are spent, ' +
+            'now or later, until the owner separately asks to start it. Tell the owner it is ready to confirm and ' +
+            'that confirming parks it WITHOUT starting it. Never say it is queued, running, started or done.',
         });
       }
       case 'propose_update_task': {

@@ -236,6 +236,39 @@ export async function createTask(
 }
 
 /**
+ * Ops Chat item #3 — PARK work: create the task and start NOTHING.
+ *
+ * Identical creation, validation and agent pinning to `createTask` (it IS `createTask`); the only difference is
+ * what is ABSENT — no `enqueueRun`, so no `run_jobs` row is written. That absence is the whole mechanism:
+ * `app.claim_next_run_job` selects exclusively from `run_jobs`, so a task with no job row can never be claimed,
+ * whatever its status. The task therefore sits at `pending` with no live job — already a first-class state in
+ * this domain (see `requestRerun`: "pending without a live job -> queued"), which is also how a parked task is
+ * later STARTED, so there is no separate start-path to keep in step.
+ *
+ * Why NOT a `parked` status: `tasks.status` is the Postgres enum `task_status`, so a new value means ALTER TYPE
+ * — a migration, and therefore a full receipt-gated release ceremony on every environment. The absence of the
+ * job row is already authoritative and needs none.
+ *
+ * A DISTINCT `task.parked` audit records the parking DECISION, so "created but deliberately not started" is
+ * provable from the audit log rather than inferred from a missing row — the same reason
+ * `task.assignment_created` exists alongside `task.created`.
+ */
+export async function parkTask(
+  tx: DbTx,
+  ctx: TenantContext,
+  input: CreateTaskInput,
+): Promise<string> {
+  const taskId = await createTask(tx, ctx, input);
+  await writeAudit(tx, ctx, {
+    action: 'task.parked',
+    entityType: 'task',
+    entityId: taskId,
+    detail: { reason: 'owner_parked_no_run', startedNow: false },
+  });
+  return taskId;
+}
+
+/**
  * Hub P1d — create the task for one standing-work OCCURRENCE, idempotently. Identical validation and audit to
  * `createTask`, but the INSERT carries the deterministic occurrence identity (`scheduleId` +
  * `scheduleOccurrenceAt`) and uses `onConflictDoNothing`, so two concurrent scheduler ticks for the same due
