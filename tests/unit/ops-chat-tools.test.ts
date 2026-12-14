@@ -37,7 +37,7 @@ vi.mock('@/domain/approvals/approvals', () => ({
 }));
 vi.mock('@/domain/agents/agents', () => ({ listAgents: h.listAgents }));
 
-import { createOpsChatToolset } from '@/domain/opschat/tools';
+import { createOpsChatToolset, proposalKey } from '@/domain/opschat/tools';
 
 const PROJECTS = [
   { projectId: 'p-ab', orgId: 'o1', key: 'accuratebids', name: 'AccurateBids', description: '', projectRole: 'admin' as const },
@@ -136,6 +136,46 @@ describe('tool layer — propose tools record data only, never mutate', () => {
     expect(proposals).toHaveLength(1);
     expect(proposals[0]).toMatchObject({ kind: 'dispatch_task', projectKey: 'accuratebids', agentId: 'a-1' });
   });
+  it('propose_park_task requires workspace admin', async () => {
+    const ts = createOpsChatToolset(AUTH);
+    const out = JSON.parse(
+      await ts.runTool({ name: 'propose_park_task', input: { project: 'StressProbe', title: 'x', instructions: 'keep it' } }),
+    );
+    expect(out.error).toMatch(/admin/i);
+    expect(ts.getProposals()).toHaveLength(0);
+  });
+
+  it('propose_park_task records a park_task proposal that is NOT a dispatch', async () => {
+    h.listAgents.mockResolvedValue([{ id: 'a-1', name: 'Scout', role: 'primary', enabled: true, provider: 'anthropic' }]);
+    const ts = createOpsChatToolset(AUTH);
+    const out = JSON.parse(
+      await ts.runTool({
+        name: 'propose_park_task',
+        input: { project: 'AccurateBids', title: 'True North deposits', instructions: '$8,000 in deposits received.' },
+      }),
+    );
+    expect(out.prepared).toBe(true);
+    const proposals = ts.getProposals();
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]).toMatchObject({ kind: 'park_task', projectKey: 'accuratebids', agentId: 'a-1' });
+    // The whole point of the primitive: the note must state plainly that nothing started and nothing was spent,
+    // and must instruct against the false-progress wording. (It may contain "queued" only as a negation —
+    // "no AI run is queued" — so assert the positive facts rather than banning the word.)
+    expect(out.note).toMatch(/NOT started/);
+    expect(out.note).toMatch(/no tokens are spent/);
+    expect(out.note).toMatch(/Never say it is queued, running, started or done/);
+  });
+
+  it('a park card and a dispatch card for the SAME title are two distinct cards', async () => {
+    h.listAgents.mockResolvedValue([{ id: 'a-1', name: 'Scout', role: 'primary', enabled: true, provider: 'anthropic' }]);
+    const ts = createOpsChatToolset(AUTH);
+    await ts.runTool({ name: 'propose_park_task', input: { project: 'AccurateBids', title: 'Same Title', instructions: 'later' } });
+    await ts.runTool({ name: 'propose_dispatch_task', input: { project: 'AccurateBids', title: 'Same Title', instructions: 'now' } });
+    const proposals = ts.getProposals();
+    expect(proposals).toHaveLength(2);
+    expect(new Set(proposals.map((p) => proposalKey(p))).size).toBe(2);
+  });
+
 });
 
 describe('agent truth — server-cooling regression (said "Research Analyst" at 11:31, card dispatched Marketing Lead at 11:41)', () => {

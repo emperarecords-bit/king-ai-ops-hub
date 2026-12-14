@@ -172,6 +172,18 @@ type Proposal =
       /** P5c-2: an "update this job" card — the task it updates and how many owner decisions it applies. */
       updateOf?: { taskId: string; taskTitle: string; runId: string; decisions: number };
     }
+  | {
+      /** Item #3 — work recorded but NOT started: same fields as a dispatch card, minus the update basis. */
+      kind: 'park_task';
+      projectKey: string;
+      workspaceName: string;
+      title: string;
+      instructions: string;
+      agentId: string;
+      agentName: string;
+      reviewerAgentId?: string | null;
+      reviewerName?: string | null;
+    }
   | { kind: 'rerun_task'; projectKey: string; workspaceName: string; taskId: string; taskTitle: string }
   | { kind: 'record_decision'; projectKey: string; workspaceName: string; taskId: string | null; taskTitle: string | null; title: string; statement: string }
   | {
@@ -388,6 +400,7 @@ const TOOL_LABEL: Record<string, string> = {
   propose_answer_question: 'preparing the answer',
   propose_decide_approval: 'preparing the decision',
   propose_dispatch_task: 'preparing the task',
+  propose_park_task: 'preparing the parked task',
   propose_rerun_task: 'preparing the re-run',
   propose_record_decision: 'preparing the decision record',
   list_decision_candidates: 'reading extracted decisions',
@@ -515,6 +528,9 @@ function doneLabel(p: Proposal, result?: CardResult): string {
       return `✓ ${p.decision === 'approved' ? 'Approved' : 'Rejected'} in ${p.workspaceName}.`;
     case 'dispatch_task':
       return `✓ Started — task queued in ${p.workspaceName}.`;
+    case 'park_task':
+      // Never "started"/"queued": the whole point is that nothing ran. Says what IS true and what happens next.
+      return `✓ Parked — "${p.title}" saved in ${p.workspaceName} and NOT started. No run, no tokens. Ask to start it when you want it done.`;
     case 'rerun_task':
       // The server's real outcome (new attempt vs already queued) — never a fixed "queued" claim.
       if (result?.outcome === 'already_queued') return `ⓘ "${p.taskTitle}": ${result.message ?? 'already queued — nothing new was queued.'}`;
@@ -565,6 +581,8 @@ function headerLabel(p: Proposal): string {
       return `Confirm — ${p.decision === 'approved' ? 'approve' : 'reject'} in ${p.workspaceName}`;
     case 'dispatch_task':
       return `Confirm — start a task in ${p.workspaceName} (uses tokens)`;
+    case 'park_task':
+      return `Confirm — park this in ${p.workspaceName} without starting it (no tokens)`;
     case 'rerun_task':
       return `Confirm — re-run in ${p.workspaceName} (uses tokens)`;
     case 'record_decision':
@@ -607,6 +625,8 @@ function confirmLabel(p: Proposal): string {
       return p.decision === 'approved' ? 'Confirm & approve' : 'Confirm & reject';
     case 'dispatch_task':
       return 'Confirm & start';
+    case 'park_task':
+      return 'Confirm & park';
     case 'rerun_task':
       return 'Confirm & re-run';
     case 'record_decision':
@@ -1623,6 +1643,18 @@ export function OpsChatClient({
                                 No reviewer in this workspace — the result will be an UNREVIEWED DRAFT (not final).
                               </p>
                             ) : null}
+                          </>
+                        ) : p.kind === 'park_task' ? (
+                          <>
+                            <p className="mt-1 text-sm font-semibold">{p.title}</p>
+                            <p className="mt-1 whitespace-pre-wrap text-sm text-[var(--muted)]">{p.instructions}</p>
+                            <p className="mt-1 text-xs text-[var(--muted)]">
+                              Owned by {p.agentName}
+                              {p.reviewerName ? `, reviewer ${p.reviewerName}` : ''}. Saved as work to do and NOT started — no AI run, no tokens.
+                            </p>
+                            <p data-testid="park-card" className="mt-1 text-xs text-[var(--muted)]">
+                              It will not start on its own. Ask Ops Chat to start it when you want it done.
+                            </p>
                           </>
                         ) : p.kind === 'rerun_task' ? (
                           <p className="mt-1 text-sm">

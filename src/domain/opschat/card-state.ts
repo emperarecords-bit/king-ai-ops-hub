@@ -67,6 +67,8 @@ export function cardLabelOf(kind: string, proposal: Record<string, unknown>): st
       return `re-run "${str(p.taskTitle, TITLE_MAX) ?? str(p.taskId, 36) ?? 'task'}"`;
     case 'dispatch_task':
       return `dispatch "${str(p.title, TITLE_MAX) ?? 'task'}"${str(p.agentName) ? ` to ${str(p.agentName)}` : ''}`;
+    case 'park_task':
+      return `park "${str(p.title, TITLE_MAX) ?? 'task'}"${str(p.agentName) ? ` for ${str(p.agentName)}` : ''} (not started)`;
     case 'answer_question':
       return `answer question ${str(p.questionId, 36) ?? ''}`.trim();
     case 'record_decision': {
@@ -141,6 +143,14 @@ function doneText(c: StoredCard): string {
     return workspaceWide
       ? 'CONFIRMED by the owner — decision recorded workspace-wide (every run in this workspace is given it)'
       : 'CONFIRMED by the owner — decision recorded (later runs of the task and its update card carry it)';
+  }
+  if (c.kind === 'park_task') {
+    // A parked task was CREATED and deliberately NOT started. The generic "executed" line below would be read as
+    // "the work ran" — the exact false-progress claim items #253–#255 existed to stop. Say both halves plainly so
+    // the model can never report a parked task as running or finished.
+    return str(r.taskId)
+      ? 'CONFIRMED by the owner — task PARKED: created and deliberately NOT started (no run, no tokens spent). It will not start on its own; starting it later is a separate confirmation.'
+      : 'CONFIRMED by the owner — no record of a parked task being created';
   }
   const executed = Boolean(str(r.outcome) || str(r.jobId) || (c.kind === 'dispatch_task' && str(r.taskId)));
   return executed
