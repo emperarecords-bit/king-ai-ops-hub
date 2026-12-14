@@ -180,6 +180,7 @@ type Proposal =
       workspaceName: string;
       decisions: Array<{ decisionId: string; title: string; summary: string; taskId: string; taskTitle: string }>;
     }
+  | { kind: 'share_repo_files'; projectKey: string; workspaceName: string; repoFullName: string; ref: string; paths: string[]; reason: string | null }
   | {
       kind: 'record_batch';
       projectKey: string;
@@ -392,6 +393,8 @@ const TOOL_LABEL: Record<string, string> = {
   list_decision_candidates: 'reading extracted decisions',
   propose_accept_decisions: 'preparing the decisions',
   propose_record_batch: 'preparing your answers and decisions',
+  list_repo_files: 'browsing the repository',
+  propose_share_repo_files: 'preparing the files to share',
   github_capabilities: 'checking GitHub capabilities',
   list_github_repos: 'listing linked repositories',
   list_pull_requests: 'reading pull requests',
@@ -521,6 +524,8 @@ function doneLabel(p: Proposal, result?: CardResult): string {
       return `âœ“ Recorded â€”${p.taskTitle ? ` later runs of "${p.taskTitle}" will be given it.` : ` every run in ${p.workspaceName} will be given it.`}`;
     case 'accept_decisions':
       return `âœ“ Accepted ${p.decisions.length} decision${p.decisions.length === 1 ? '' : 's'} in ${p.workspaceName}.`;
+    case 'share_repo_files':
+      return `✓ Shared ${p.paths.length} file${p.paths.length === 1 ? '' : 's'} — every run in ${p.workspaceName} can now read ${p.paths.length === 1 ? 'it' : 'them'}.`;
     case 'record_batch':
       return `âœ“ Recorded ${batchCount(p)} in ${p.workspaceName}${p.decisions.length > 0 && p.taskTitle ? ` â€” later runs of "${p.taskTitle}" will be given the decisions` : ''}.`;
     case 'github_pr':
@@ -566,6 +571,8 @@ function headerLabel(p: Proposal): string {
       return `Confirm â€” record this decision in ${p.workspaceName}`;
     case 'accept_decisions':
       return `Confirm â€” accept ${p.decisions.length} extracted decision${p.decisions.length === 1 ? '' : 's'} in ${p.workspaceName}`;
+    case 'share_repo_files':
+      return `Confirm — let the employees in ${p.workspaceName} read ${p.paths.length} repository file${p.paths.length === 1 ? '' : 's'}`;
     case 'record_batch':
       return `Confirm â€” record ${batchCount(p)} in ${p.workspaceName} (one tap)`;
     case 'github_pr':
@@ -606,6 +613,8 @@ function confirmLabel(p: Proposal): string {
       return 'Confirm & record';
     case 'accept_decisions':
       return 'Confirm & accept';
+    case 'share_repo_files':
+      return 'Confirm & share';
     case 'record_batch':
       return 'Confirm all & record';
     case 'github_pr':
@@ -1632,6 +1641,21 @@ export function OpsChatClient({
                                   exist yet. Uses no tokens.
                                 </>
                               )}
+                            </p>
+                          </>
+                        ) : p.kind === 'share_repo_files' ? (
+                          <>
+                            {p.reason ? <p className="mt-1 text-sm">{p.reason}</p> : null}
+                            <ul data-testid="share-repo-paths" className="mt-1 list-disc space-y-0.5 pl-4 text-sm">
+                              {p.paths.map((path) => (
+                                <li key={path} className="font-mono text-xs">
+                                  {path}
+                                </li>
+                              ))}
+                            </ul>
+                            <p className="mt-1 text-xs text-[var(--muted)]">
+                              Read from {p.repoFullName}@{p.ref} on confirm. Every later run in {p.workspaceName} can read {p.paths.length === 1 ? 'it' : 'them'} as
+                              reference material. Uses no tokens.
                             </p>
                           </>
                         ) : p.kind === 'record_batch' ? (

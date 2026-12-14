@@ -75,6 +75,10 @@ export function cardLabelOf(kind: string, proposal: Record<string, unknown>): st
     }
     case 'accept_decisions':
       return Array.isArray(p.decisions) ? `accept ${p.decisions.length} extracted decision(s)` : 'accept extracted decisions';
+    case 'share_repo_files': {
+      const n = Array.isArray(p.paths) ? p.paths.length : 0;
+      return `share ${n} repository file(s)${str(p.repoFullName, TITLE_MAX) ? ` from ${str(p.repoFullName, TITLE_MAX)}` : ''}`;
+    }
     case 'record_batch': {
       const a = Array.isArray(p.answers) ? p.answers.length : 0;
       const d = Array.isArray(p.decisions) ? p.decisions.length : 0;
@@ -115,6 +119,14 @@ function doneText(c: StoredCard): string {
     return 'CONFIRMED by the owner and executed';
   }
   if (c.kind === 'answer_question') return 'CONFIRMED by the owner — answer recorded';
+  if (c.kind === 'share_repo_files') {
+    // "Shared" is only claimable from the stored count: the confirm reads every blob from GitHub before it writes,
+    // so a card can be confirmed and still have shared nothing (an unlinked repo, an unreadable path).
+    const n = typeof r.shared === 'number' ? r.shared : 0;
+    return n > 0
+      ? `CONFIRMED by the owner — ${n} repository file(s) shared (every run in this workspace can read them)`
+      : 'CONFIRMED by the owner — no record of anything being shared';
+  }
   if (c.kind === 'record_batch') {
     return str(r.outcome) === 'recorded'
       ? 'CONFIRMED by the owner — every answer and decision on the card recorded together'

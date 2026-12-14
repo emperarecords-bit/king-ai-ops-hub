@@ -187,3 +187,86 @@ export async function loadApprovedContextForRun(tx: DbTx, ctx: TenantContext): P
   }
   return out;
 }
+
+// --- Ops Chat sharing (owner-directed 2026-12-14) -------------------------------------------------
+// The consumption side above is wired into every run, and the Repository page can share a file in one
+// click, but Ops Chat had no way to reach either — so the owner was told that reading repo source was
+// "outside what I can configure" while the capability sat there. These two helpers back the governed
+// share card; the approval gate is unchanged (approveContextItem is still admin-only in this module).
+
+/**
+ * How much of the per-run prompt budget the APPROVED items already take, measured exactly the way
+ * loadApprovedContextForRun spends it: item count against MAX_CONTEXT_ITEMS_PER_RUN, and per-item
+ * TRUNCATED length (MAX_CONTEXT_ITEM_CHARS) against MAX_CONTEXT_TOTAL_CHARS.
+ *
+ * This matters because that loader takes the OLDEST approved first and stops at the cap: once the
+ * budget is full, a newly shared file is the one that silently reaches no run at all. Callers use
+ * this to refuse up front and name what to archive, rather than reporting a share that does nothing.
+ */
+export interface ApprovedContextBudget {
+  items: number;
+  chars: number;
+  maxItems: number;
+  maxChars: number;
+  remainingItems: number;
+  remainingChars: number;
+}
+
+export async function approvedContextBudget(tx: DbTx, ctx: TenantContext): Promise<ApprovedContextBudget> {
+  const rows = await tx
+    .select({ content: projectContextItems.content })
+    .from(projectContextItems)
+    .where(and(eq(projectContextItems.projectId, ctx.projectId), eq(projectContextItems.orgId, ctx.orgId), eq(projectContextItems.status, 'approved')))
+    .orderBy(asc(projectContextItems.createdAt));
+  const items = rows.length;
+  const chars = rows.reduce((n, r) => n + Math.min(r.content.length, MAX_CONTEXT_ITEM_CHARS), 0);
+  return {
+    items,
+    chars,
+    maxItems: MAX_CONTEXT_ITEMS_PER_RUN,
+    maxChars: MAX_CONTEXT_TOTAL_CHARS,
+    remainingItems: Math.max(0, MAX_CONTEXT_ITEMS_PER_RUN - items),
+    remainingChars: Math.max(0, MAX_CONTEXT_TOTAL_CHARS - chars),
+  };
+}
+
+export interface RepoFileToShare {
+  repoFullName: string;
+  ref: string;
+  path: string;
+  content: string;
+}
+
+/**
+ * Import and approve several already-fetched repo files as ONE unit: every file is shared, or none is.
+ * Admin-only (approveContextItem). Refuses when the files would not fit the per-run budget, because a
+ * share that overflows is a share no run ever sees — the caller is told to archive something instead.
+ *
+ * The blobs are fetched by the caller BEFORE the transaction: N GitHub round-trips inside a DB
+ * transaction would hold it open across the network for as long as GitHub takes.
+ */
+export async function shareRepoFiles(tx: DbTx, ctx: TenantContext, files: readonly RepoFileToShare[]): Promise<string[]> {
+  requireProjectAdmin(ctx);
+  if (files.length === 0) throw new ValidationError(['Name at least one file to share.']);
+
+  const budget = await approvedContextBudget(tx, ctx);
+  const addingChars = files.reduce((n, f) => n + Math.min(f.content.length, MAX_CONTEXT_ITEM_CHARS), 0);
+  if (files.length > budget.remainingItems) {
+    throw new ValidationError([
+      `This workspace already shares ${budget.items} of ${budget.maxItems} files, so ${files.length} more would not reach any run. Archive a shared file first.`,
+    ]);
+  }
+  if (addingChars > budget.remainingChars) {
+    throw new ValidationError([
+      `Those files need ${addingChars} characters but only ${budget.remainingChars} of the ${budget.maxChars}-character run budget is left, so they would not reach any run. Archive a shared file first, or share fewer.`,
+    ]);
+  }
+
+  const ids: string[] = [];
+  for (const f of files) {
+    const id = await importRepoFileAsPendingContext(tx, ctx, f);
+    await approveContextItem(tx, ctx, id);
+    ids.push(id);
+  }
+  return ids;
+}

@@ -16,7 +16,10 @@ import { enqueueRun, requestRerun, RerunRefusedError } from '@/domain/jobs/jobs'
 import { listAgents } from '@/domain/agents/agents';
 import { assertUpdateCardCurrent } from '@/domain/opschat/update-card';
 import { acceptOwnerCandidates, MAX_ACCEPT_PER_CARD, recordOwnerDecision } from '@/domain/opschat/owner-decisions';
-import { MAX_RECORD_BATCH } from '@/domain/opschat/tools';
+import { MAX_RECORD_BATCH, MAX_SHARE_REPO_FILES } from '@/domain/opschat/tools';
+import { listRepoLinks } from '@/domain/github/links';
+import { getGitHubClient } from '@/domain/github/client';
+import { shareRepoFiles } from '@/domain/github/content';
 import {
   executeGitHubPrFromOpsChat,
   executeGitHubMergeFromOpsChat,
@@ -132,6 +135,13 @@ const ActionBody = z.discriminatedUnion('action', [
       .max(MAX_ACCEPT_PER_CARD),
   }),
   z.object({
+    action: z.literal('share_repo_files'),
+    projectKey: z.string().min(1),
+    repoFullName: z.string().trim().min(3).max(200),
+    ref: z.string().trim().min(1).max(100),
+    paths: z.array(z.string().trim().min(1).max(300)).min(1).max(MAX_SHARE_REPO_FILES),
+  }),
+  z.object({
     action: z.literal('execute_github_pr'),
     projectKey: z.string().min(1),
     repo: z.string().trim().min(1).max(200),
@@ -213,6 +223,7 @@ const KIND_TO_ACTION: Record<string, z.infer<typeof ActionBody>['action']> = {
   record_decision: 'record_decision',
   accept_decisions: 'accept_decisions',
   record_batch: 'record_batch',
+  share_repo_files: 'share_repo_files',
   github_pr: 'execute_github_pr',
   github_merge: 'execute_github_merge',
   github_rerun: 'execute_github_rerun',
@@ -297,6 +308,30 @@ async function runAction(body: z.infer<typeof ActionBody>, ctx: TenantContext, p
     case 'accept_decisions': {
       const r = await withTenant(ctx, (tx) => acceptOwnerCandidates(tx, ctx, body.decisions));
       return { outcome: 'accepted', decisionIds: r.decisionIds };
+    }
+    case 'share_repo_files': {
+      // The card froze (repo, ref, paths). Re-check the link HERE: a repo unlinked since the card was shown must
+      // not be read, and the owner is told rather than handed a silent no-op.
+      const link = await withTenant(ctx, async (tx) => {
+        const links = await listRepoLinks(tx, ctx);
+        return links.find((l) => l.repoFullName === body.repoFullName) ?? null;
+      });
+      if (!link) throw new AppError('conflict', 'That repository is no longer linked to this workspace — nothing was shared.');
+
+      // Read every blob BEFORE the transaction: N GitHub round-trips inside it would hold the transaction open
+      // across the network. A path that cannot be read fails the whole card, so a partial share never happens.
+      const files: { repoFullName: string; ref: string; path: string; content: string }[] = [];
+      for (const path of body.paths) {
+        try {
+          const content = await getGitHubClient().readBlob({ installationId: link.installationId, repoFullName: link.repoFullName }, link.defaultBranch, path);
+          files.push({ repoFullName: link.repoFullName, ref: link.defaultBranch, path, content });
+        } catch {
+          throw new AppError('conflict', `Could not read "${path}" from ${link.repoFullName}@${link.defaultBranch} — nothing was shared.`);
+        }
+      }
+      // One transaction: every file is shared, or none is. shareRepoFiles re-checks the run budget and is admin-only.
+      const ids = await withTenant(ctx, (tx) => shareRepoFiles(tx, ctx, files));
+      return { outcome: 'shared', shared: ids.length, contextItemIds: ids };
     }
     case 'record_batch': {
       // ONE transaction: every answer and decision is recorded, or none is (any failure rolls the whole batch back).

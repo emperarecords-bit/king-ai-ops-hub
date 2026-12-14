@@ -34,8 +34,9 @@ import { PREPARE_UPDATE_CARD } from '@/domain/opschat/stale-wording';
 import { pendingUpdateCardFor } from '@/domain/opschat/conversations';
 import { listDecisionCandidates, loadDecisionCandidates, MAX_ACCEPT_PER_CARD } from '@/domain/opschat/owner-decisions';
 import { pickDispatchReviewer, resolveDispatchAgent, UNREVIEWED_DRAFT_NOTE } from '@/domain/opschat/dispatch-agent';
-import { listRepoLinks } from '@/domain/github/links';
+import { listRepoLinks, type RepoLinkSummary } from '@/domain/github/links';
 import { getGitHubClient } from '@/domain/github/client';
+import { approvedContextBudget, listContextItems, repoContextTitle } from '@/domain/github/content';
 import {
   githubWorkspaceCapabilities,
   listWorkspaceRepos,
@@ -93,6 +94,39 @@ import {
 
 /** Most answers + decisions one batch card may record (one tap, one transaction). */
 export const MAX_RECORD_BATCH = 12;
+
+/**
+ * At most this many repository files on one share card. Deliberately small: loadApprovedContextForRun
+ * spends a finite per-run budget OLDEST-FIRST, so an over-eager share is silently dropped rather than
+ * read. A card names the few files the work needs, not a directory dump.
+ */
+export const MAX_SHARE_REPO_FILES = 10;
+
+/** At most this many paths returned by one list_repo_files call (a big repo would otherwise flood the reply). */
+export const MAX_REPO_FILE_LIST = 200;
+
+/**
+ * The linked repo a tool call means: the one named, or — when the workspace has exactly one — that one, so the
+ * owner never has to name a repo the workspace could only have meant. Returns null when the name matches nothing,
+ * and when no name is given but several are linked (the caller then asks instead of guessing).
+ */
+function pickRepoLink(links: readonly RepoLinkSummary[], requested: string): RepoLinkSummary | null {
+  const want = requested.trim();
+  if (want) return links.find((l) => l.repoFullName.toLowerCase() === want.toLowerCase()) ?? null;
+  return links.length === 1 ? links[0]! : null;
+}
+
+/** Why pickRepoLink found nothing, said precisely — "not linked" is wrong when the caller named no repo at all. */
+function repoPickError(workspaceName: string, links: readonly RepoLinkSummary[], requested: string, what: string): string {
+  const linked = links.map((l) => l.repoFullName);
+  if (links.length === 0) {
+    return JSON.stringify({ error: `No repository is linked to ${workspaceName}, so ${what}. A repository has to be linked to the workspace first.` });
+  }
+  if (!requested.trim()) {
+    return JSON.stringify({ error: `${workspaceName} has ${links.length} linked repositories — say which one.`, linked });
+  }
+  return JSON.stringify({ error: 'That repository is not linked to this workspace.', linked });
+}
 
 export type OpsChatProposal =
   | {
@@ -161,6 +195,20 @@ export type OpsChatProposal =
       readonly taskTitle: string | null;
       readonly answers: ReadonlyArray<{ readonly questionId: string; readonly question: string; readonly answer: string }>;
       readonly decisions: ReadonlyArray<{ readonly title: string; readonly statement: string }>;
+    }
+  | {
+      /**
+       * Share repository files with the workspace's AI employees: on confirm each is read from the repo's default
+       * branch, imported and APPROVED, so every later run in the workspace can read it. The owner is the approval
+       * gate, exactly as on the Repository page — a tool only proposes.
+       */
+      readonly kind: 'share_repo_files';
+      readonly projectKey: string;
+      readonly workspaceName: string;
+      readonly repoFullName: string;
+      readonly ref: string;
+      readonly paths: readonly string[];
+      readonly reason: string | null;
     }
   | {
       /** Accept run-extracted decision candidates as task-scoped guidance on the task that produced each. */
@@ -284,6 +332,8 @@ export function proposalKey(p: OpsChatProposal): string {
       return `rb:${p.projectKey}:${sha256Hex(canonicalJson({ t: p.taskId, a: p.answers.map((x) => [x.questionId, x.answer]), d: p.decisions.map((x) => [x.title, x.statement]) })).slice(0, 32)}`;
     case 'accept_decisions':
       return `ad:${p.projectKey}:${p.decisions.map((d) => d.decisionId).sort().join(',')}`;
+    case 'share_repo_files':
+      return `srf:${p.projectKey}:${p.repoFullName}:${[...p.paths].sort().join(',')}`;
     case 'dispatch_task':
       return `d:${p.projectKey}:${p.title.toLowerCase()}`;
     case 'github_pr':
@@ -772,6 +822,41 @@ export const OPS_CHAT_TOOLS: readonly ToolSpec[] = [
       type: 'object',
       properties: { project: { type: 'string', description: 'Workspace name or key.' } },
       required: ['project'],
+    },
+  },
+  {
+    name: 'list_repo_files',
+    description:
+      "Browse the files in a workspace's linked repository so you can see what the AI employees could be given to read. Returns file paths at the repo's default branch, which of them are ALREADY shared with the employees, and how much of the per-run reading budget is left. Use `path_prefix` to look inside one folder (e.g. \"client/src/pages\") instead of listing the whole repo. Read-only: shares nothing and spends nothing. Call this before propose_share_repo_files so you name real paths instead of guessing.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Workspace name or key.' },
+        repo: { type: 'string', description: 'Canonical owner/repo; must be linked to this workspace. Defaults to the only linked repo.' },
+        path_prefix: { type: 'string', description: 'Only files whose path starts with this, e.g. "client/src/lib".' },
+      },
+      required: ['project'],
+    },
+  },
+  {
+    name: 'propose_share_repo_files',
+    description:
+      "Prepare to SHARE repository files with the workspace's AI employees FOR THE OWNER TO CONFIRM. On confirm each file is read from the repo's default branch and becomes approved workspace context, so EVERY later run in that workspace can read it — this is how an employee is given source code, a schema or a spec it would otherwise have no way to see. Use it whenever a job needs the employee to read the actual code rather than guess at it; never tell the owner that reading the repository is impossible. Name real paths from list_repo_files, up to " +
+      String(MAX_SHARE_REPO_FILES) +
+      " per card, choosing the few files the work actually needs — the per-run budget is finite and a share that overflows it reaches no run at all. Shares nothing until the owner confirms; costs no tokens (the files are read on confirm, not now).",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Workspace name or key.' },
+        repo: { type: 'string', description: 'Canonical owner/repo; must be linked to this workspace. Defaults to the only linked repo.' },
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Repo-relative file paths to share, e.g. ["client/src/lib/pricing.js"]. No leading slash and no ".." segments.',
+        },
+        reason: { type: 'string', description: "One short line on what the employees need these for, e.g. \"so the Art Director can read the quote editor\". Shown on the card." },
+      },
+      required: ['project', 'paths'],
     },
   },
   {
@@ -2003,6 +2088,98 @@ export function createOpsChatToolset(auth: AuthScope): OpsChatToolset {
         const ctx = ctxFor(auth, p);
         const repos = await withTenant(ctx, (tx) => listWorkspaceRepos(tx, ctx));
         return JSON.stringify({ workspace: p.name, repos });
+      }
+      case 'list_repo_files': {
+        const p = resolveProject(auth.projects, argStr(input, 'project'));
+        if (!p) return JSON.stringify({ error: 'No workspace matched that name/key.' });
+        const ctx = ctxFor(auth, p);
+        const prefix = argStr(input, 'path_prefix').replace(/^\/+/, '');
+        const picked = await withTenant(ctx, async (tx) => {
+          const links = await listRepoLinks(tx, ctx);
+          const link = pickRepoLink(links, argStr(input, 'repo'));
+          if (!link) return { links, link: null, shared: new Set<string>(), budget: null };
+          const items = await listContextItems(tx, ctx);
+          const shared = new Set(items.filter((i) => i.status === 'approved').map((i) => i.title));
+          return { links, link, shared, budget: await approvedContextBudget(tx, ctx) };
+        });
+        if (!picked.link) return repoPickError(p.name, picked.links, argStr(input, 'repo'), 'there are no files to browse');
+        const link = picked.link;
+        let tree;
+        try {
+          tree = await getGitHubClient().listTree({ installationId: link.installationId, repoFullName: link.repoFullName }, link.defaultBranch);
+        } catch {
+          return JSON.stringify({ error: 'Could not read the repository tree from GitHub.' });
+        }
+        const blobs = tree.filter((e) => e.type === 'blob' && (!prefix || e.path.startsWith(prefix)));
+        const files = blobs.slice(0, MAX_REPO_FILE_LIST).map((e) => ({
+          path: e.path,
+          shared: picked.shared.has(repoContextTitle(link.repoFullName, link.defaultBranch, e.path)),
+        }));
+        return JSON.stringify({
+          workspace: p.name,
+          repo: link.repoFullName,
+          ref: link.defaultBranch,
+          matched: blobs.length,
+          shown: files.length,
+          truncated: blobs.length > files.length ? `Only the first ${MAX_REPO_FILE_LIST} are shown — narrow it with path_prefix.` : undefined,
+          budget: picked.budget,
+          files,
+        });
+      }
+      case 'propose_share_repo_files': {
+        const p = resolveProject(auth.projects, argStr(input, 'project'));
+        if (!p) return JSON.stringify({ error: 'No workspace matched that name/key.' });
+        if (p.projectRole !== 'admin') return JSON.stringify({ error: 'You must be an admin of that workspace to share repository files.' });
+        const raw = (input ?? {}) as Record<string, unknown>;
+        const paths = (Array.isArray(raw.paths) ? raw.paths : []).map((x) => String(x ?? '').trim().replace(/^\/+/, '')).filter((x) => x.length > 0);
+        if (paths.length === 0) return JSON.stringify({ error: 'Name at least one repo-relative file path to share.' });
+        if (paths.length > MAX_SHARE_REPO_FILES) {
+          return JSON.stringify({ error: `At most ${MAX_SHARE_REPO_FILES} files per card — share the few the work needs, then another card if more are needed.` });
+        }
+        if (new Set(paths).size !== paths.length) return JSON.stringify({ error: 'The same file is listed twice — keep one.' });
+        const bad = paths.find((x) => x.includes('\\') || x.split('/').some((s) => s === '' || s === '.' || s === '..') || x.length > 300);
+        if (bad) return JSON.stringify({ error: `"${bad}" is not a valid repo-relative path (no backslashes, no "." or ".." segments, max 300 chars).` });
+        const ctx = ctxFor(auth, p);
+        const picked = await withTenant(ctx, async (tx) => {
+          const links = await listRepoLinks(tx, ctx);
+          const link = pickRepoLink(links, argStr(input, 'repo'));
+          if (!link) return { links, link: null, shared: new Set<string>(), budget: null };
+          const items = await listContextItems(tx, ctx);
+          return {
+            links,
+            link,
+            shared: new Set(items.filter((i) => i.status === 'approved').map((i) => i.title)),
+            budget: await approvedContextBudget(tx, ctx),
+          };
+        });
+        if (!picked.link) return repoPickError(p.name, picked.links, argStr(input, 'repo'), 'nothing can be shared');
+        const link = picked.link;
+        // Already-shared files are dropped rather than re-shared: a duplicate would spend the run budget twice.
+        const fresh = paths.filter((path) => !picked.shared.has(repoContextTitle(link.repoFullName, link.defaultBranch, path)));
+        if (fresh.length === 0) {
+          return JSON.stringify({ already_shared: true, note: `Every one of those files is already shared with the employees in ${p.name} — they can read it on their next run. Nothing to confirm.` });
+        }
+        if (picked.budget && fresh.length > picked.budget.remainingItems) {
+          return JSON.stringify({
+            error: `${p.name} already shares ${picked.budget.items} of ${picked.budget.maxItems} files, so ${fresh.length} more would not reach any run. Archive a shared file on the Repository page first.`,
+          });
+        }
+        addProposal({
+          kind: 'share_repo_files',
+          projectKey: p.key,
+          workspaceName: p.name,
+          repoFullName: link.repoFullName,
+          ref: link.defaultBranch,
+          paths: fresh,
+          reason: argStr(input, 'reason').trim() || null,
+        });
+        const skipped = paths.length - fresh.length;
+        return JSON.stringify({
+          prepared: true,
+          files: fresh.length,
+          skipped_already_shared: skipped > 0 ? skipped : undefined,
+          note: `Prepared for the owner to confirm: share ${fresh.length} file(s) from ${link.repoFullName}@${link.defaultBranch} with the AI employees in ${p.name}. On confirm each is read from the repo and every later run there can read it. Nothing is shared yet — do not claim the employees have it.`,
+        });
       }
       case 'list_pull_requests': {
         const p = resolveProject(auth.projects, argStr(input, 'project'));
