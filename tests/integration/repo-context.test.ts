@@ -6,11 +6,13 @@ import { getSetupDb } from '@/db/client';
 import { withTenant } from '@/db/tenant';
 import {
   approveContextItem,
+  approvedContextBudget,
   archiveContextItem,
   importRepoFileAsPendingContext,
   listContextItems,
   loadApprovedContextForRun,
   MAX_CONTEXT_ITEM_CHARS,
+  shareRepoFiles,
 } from '@/domain/github/content';
 import { type TenantContext } from '@/types/domain';
 import { fixtureKey } from '@tests/support/fixture-key';
@@ -79,5 +81,45 @@ describe.skipIf(!available)('repo context items: gate + consumption', { timeout:
     expect(item).toBeDefined();
     expect(item!.content.length).toBeLessThan(MAX_CONTEXT_ITEM_CHARS + 300);
     expect(item!.content).toContain('truncated');
+  });
+
+  /**
+   * shareRepoFiles backs the Ops Chat share card: import + approve several files as ONE unit. The budget guard is the
+   * point — loadApprovedContextForRun takes the OLDEST approved first and stops at the cap, so a share that overflows
+   * is a share no run ever reads. It refuses up front instead of reporting success and delivering nothing.
+   */
+  it('shares several files as one unit, and refuses rather than overflowing the budget a run actually reads', async () => {
+    const before = await withTenant(ctx, (tx) => approvedContextBudget(tx, ctx));
+
+    const ids = await withTenant(ctx, (tx) =>
+      shareRepoFiles(tx, ctx, [
+        { repoFullName: 'acme/app', ref: 'main', path: 'src/a.ts', content: 'export const a = 1;' },
+        { repoFullName: 'acme/app', ref: 'main', path: 'src/b.ts', content: 'export const b = 2;' },
+      ]),
+    );
+    expect(ids).toHaveLength(2);
+
+    // Shared means APPROVED means readable by every run in the workspace — no second approval step.
+    const forRun = await withTenant(ctx, (tx) => loadApprovedContextForRun(tx, ctx));
+    const titles = forRun.map((i) => i.title);
+    expect(titles).toContain('github:acme/app@main:src/a.ts');
+    expect(titles).toContain('github:acme/app@main:src/b.ts');
+
+    const after = await withTenant(ctx, (tx) => approvedContextBudget(tx, ctx));
+    expect(after.items).toBe(before.items + 2);
+    expect(after.remainingItems).toBe(before.remainingItems - 2);
+
+    // Over the character budget → refused, and nothing from that batch is left behind.
+    const huge = 'y'.repeat(MAX_CONTEXT_ITEM_CHARS);
+    const tooMany = Array.from({ length: 6 }, (_, i) => ({ repoFullName: 'acme/app', ref: 'main', path: `big/over-${i}.txt`, content: huge }));
+    await expect(withTenant(ctx, (tx) => shareRepoFiles(tx, ctx, tooMany))).rejects.toThrow(/would not reach any run/i);
+    const stillThere = await withTenant(ctx, (tx) => listContextItems(tx, ctx));
+    expect(stillThere.some((i) => i.title.includes('big/over-'))).toBe(false);
+
+    // A member cannot share, however the card was produced (approveContextItem is admin-only in the domain).
+    const member = { ...ctx, projectRole: 'member' as const };
+    await expect(
+      withTenant(member, (tx) => shareRepoFiles(tx, member, [{ repoFullName: 'acme/app', ref: 'main', path: 'src/c.ts', content: 'c' }])),
+    ).rejects.toThrow(/admin/i);
   });
 });
