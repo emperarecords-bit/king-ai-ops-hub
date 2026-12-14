@@ -109,7 +109,8 @@ const ActionBody = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('record_decision'),
     projectKey: z.string().min(1),
-    taskId: z.string().uuid(),
+    /** Absent → workspace-wide guidance (no task): the only way to record canon before the tasks it governs exist. */
+    taskId: z.string().uuid().nullish(),
     title: z.string().trim().min(1).max(200),
     statement: z.string().trim().min(1).max(2000),
   }),
@@ -121,8 +122,7 @@ const ActionBody = z.discriminatedUnion('action', [
       answers: z.array(z.object({ questionId: z.string().uuid(), answer: z.string().trim().min(1).max(8000) })).max(MAX_RECORD_BATCH),
       decisions: z.array(z.object({ title: z.string().trim().min(1).max(200), statement: z.string().trim().min(1).max(2000) })).max(MAX_RECORD_BATCH),
     })
-    .refine((b) => b.answers.length + b.decisions.length >= 1 && b.answers.length + b.decisions.length <= MAX_RECORD_BATCH, 'between 1 and MAX_RECORD_BATCH items')
-    .refine((b) => b.decisions.length === 0 || Boolean(b.taskId), 'decisions need a task'),
+    .refine((b) => b.answers.length + b.decisions.length >= 1 && b.answers.length + b.decisions.length <= MAX_RECORD_BATCH, 'between 1 and MAX_RECORD_BATCH items'),
   z.object({
     action: z.literal('accept_decisions'),
     projectKey: z.string().min(1),
@@ -289,8 +289,9 @@ async function runAction(body: z.infer<typeof ActionBody>, ctx: TenantContext, p
       return null;
     }
     case 'record_decision': {
-      // Accepted, task-scoped guidance in ONE transaction (createDecision + acceptDecision; admin-only in the domain).
-      const r = await withTenant(ctx, (tx) => recordOwnerDecision(tx, ctx, { taskId: body.taskId, title: body.title, statement: body.statement }));
+      // Accepted guidance in ONE transaction (createDecision + acceptDecision; admin-only in the domain):
+      // task-scoped when the card named a task, workspace-wide when it did not.
+      const r = await withTenant(ctx, (tx) => recordOwnerDecision(tx, ctx, { taskId: body.taskId ?? null, title: body.title, statement: body.statement }));
       return { outcome: 'recorded', decisionIds: [r.decisionId] };
     }
     case 'accept_decisions': {
@@ -303,7 +304,7 @@ async function runAction(body: z.infer<typeof ActionBody>, ctx: TenantContext, p
         for (const a of body.answers) await answerOwnerQuestion(tx, ctx, a.questionId, a.answer);
         const ids: string[] = [];
         for (const d of body.decisions) {
-          ids.push((await recordOwnerDecision(tx, ctx, { taskId: body.taskId!, title: d.title, statement: d.statement })).decisionId);
+          ids.push((await recordOwnerDecision(tx, ctx, { taskId: body.taskId ?? null, title: d.title, statement: d.statement })).decisionId);
         }
         return ids;
       });

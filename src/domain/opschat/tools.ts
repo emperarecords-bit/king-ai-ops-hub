@@ -137,12 +137,15 @@ export type OpsChatProposal =
       readonly taskTitle: string;
     }
   | {
-      /** Record an owner decision / constraint for a job: an ACCEPTED, task-scoped guidance decision on confirm. */
+      /**
+       * Record an owner decision / constraint: on confirm, ACCEPTED task-scoped guidance when a task is named,
+       * else ACCEPTED workspace-wide guidance (taskId null) — canon recordable before the tasks it governs exist.
+       */
       readonly kind: 'record_decision';
       readonly projectKey: string;
       readonly workspaceName: string;
-      readonly taskId: string;
-      readonly taskTitle: string;
+      readonly taskId: string | null;
+      readonly taskTitle: string | null;
       readonly title: string;
       readonly statement: string;
     }
@@ -275,7 +278,7 @@ export function proposalKey(p: OpsChatProposal): string {
     case 'rerun_task':
       return `r:${p.taskId}`;
     case 'record_decision':
-      return `rd:${p.projectKey}:${p.taskId}:${p.title.toLowerCase()}`;
+      return `rd:${p.projectKey}:${p.taskId ?? 'workspace'}:${p.title.toLowerCase()}`;
     case 'record_batch':
       // Content-derived: the same batch twice in one turn is one card; any change is a new card.
       return `rb:${p.projectKey}:${sha256Hex(canonicalJson({ t: p.taskId, a: p.answers.map((x) => [x.questionId, x.answer]), d: p.decisions.map((x) => [x.title, x.statement]) })).slice(0, 32)}`;
@@ -678,27 +681,27 @@ export const OPS_CHAT_TOOLS: readonly ToolSpec[] = [
   {
     name: 'propose_record_decision',
     description:
-      "Prepare to RECORD a decision or constraint the owner stated for a job (a figure, a chosen option, a requirement — e.g. \"the load is 20 kW\", \"use the shared duct\", \"lead-lag control\") FOR THE OWNER TO CONFIRM. On confirm it becomes an accepted decision on that task: every later run of the task gets it, and the job's update card carries it. Use it whenever the owner tells you such a fact or choice in chat — chat text alone is NOT remembered by any run. Word the statement exactly as the owner meant it; one decision per card. Records nothing until the owner confirms; spends nothing.",
+      "Prepare to RECORD a decision or constraint the owner stated (a figure, a chosen option, a requirement) FOR THE OWNER TO CONFIRM. Use it whenever the owner tells you such a fact or choice in chat — chat text alone is NOT remembered by any run. Word the statement exactly as the owner meant it; one decision per card. Records nothing until the owner confirms; spends nothing.\n\nSCOPE — pass `task` when the decision is about ONE JOB (e.g. \"the load is 20 kW\", \"use the shared duct\"): on confirm every later run of that task gets it and the job's update card carries it. That is the default and the narrowest scope, so prefer it whenever a task exists.\n\nOMIT `task` when the owner is stating something about the WHOLE WORKSPACE that must hold for every job in it — a canon boundary, a naming rule, what this workspace is and is not (e.g. \"this workspace is the Ivo & Seli series; the Elias/Rowan property is frozen and must never be mixed in\"). On confirm it becomes accepted workspace guidance that every run in the workspace is given, and it needs NO task — so record it BEFORE dispatching the work it governs, rather than dispatching blind and correcting after. Do not omit `task` merely because you have not looked one up: omit it only when the decision genuinely is not about a single job.",
     inputSchema: {
       type: 'object',
       properties: {
         project: { type: 'string', description: 'Workspace name or key.' },
-        task: { type: 'string', description: 'Task title or id the decision is about (the job).' },
+        task: { type: 'string', description: 'Task title or id the decision is about (the job). OMIT for a decision about the whole workspace — see SCOPE above.' },
         title: { type: 'string', description: 'Short title, e.g. "Server cabinet heat load".' },
         statement: { type: 'string', description: "The decision in the owner's words, e.g. \"The single server cabinet produces 20 kW; size for that load.\"" },
       },
-      required: ['project', 'task', 'title', 'statement'],
+      required: ['project', 'title', 'statement'],
     },
   },
   {
     name: 'propose_record_batch',
     description:
-      "Prepare ONE card that records SEVERAL of the owner's answers and decisions for ONE workspace at once — the owner confirms them all with ONE tap (all-or-nothing). Use it whenever one owner message gives two or more answers or facts (e.g. \"load is 20 kW, fence is 6 ft, lattice\") instead of a card per item. answers: [{questionId, answer}] — open questions of that workspace (ids from list_open_questions). decisions: [{title, statement}] — recorded as accepted decisions on `task` (required when there are decisions), so every later run of that job is given them. Up to " + String(MAX_RECORD_BATCH) + " items. Only answers and decisions are batched — never money, sends, deploys or dispatches. Nothing is recorded until the owner confirms.",
+      "Prepare ONE card that records SEVERAL of the owner's answers and decisions for ONE workspace at once — the owner confirms them all with ONE tap (all-or-nothing). Use it whenever one owner message gives two or more answers or facts (e.g. \"load is 20 kW, fence is 6 ft, lattice\") instead of a card per item. answers: [{questionId, answer}] — open questions of that workspace (ids from list_open_questions). decisions: [{title, statement}] — recorded as accepted guidance: on `task` when given, so every later run of that job is given them, or as WORKSPACE-WIDE guidance every run in the workspace is given when `task` is omitted (the way to record canon before the tasks it governs exist — same scope rule as propose_record_decision). Up to " + String(MAX_RECORD_BATCH) + " items. Only answers and decisions are batched — never money, sends, deploys or dispatches. Nothing is recorded until the owner confirms.",
     inputSchema: {
       type: 'object',
       properties: {
         project: { type: 'string', description: 'Workspace name or key.' },
-        task: { type: 'string', description: 'Task title or id the decisions are about (the job). Required when decisions are given.' },
+        task: { type: 'string', description: 'Task title or id the decisions are about (the job). OMIT to record them as workspace-wide guidance instead.' },
         answers: {
           type: 'array',
           description: 'Answers to open owner-questions of this workspace.',
@@ -1826,26 +1829,33 @@ export function createOpsChatToolset(auth: AuthScope): OpsChatToolset {
         const taskRef = argStr(input, 'task');
         const title = argStr(input, 'title').replace(/\s+/g, ' ').trim();
         const statement = argStr(input, 'statement').trim();
-        if (!taskRef || !title || !statement) return JSON.stringify({ error: 'task, title and statement are all required.' });
+        if (!title || !statement) return JSON.stringify({ error: 'title and statement are both required.' });
         if (title.length > 200) return JSON.stringify({ error: 'Title is too long (max 200 chars).' });
         if (statement.length > 2000) return JSON.stringify({ error: 'Statement is too long (max 2000 chars) — record one decision per card.' });
-        const ctx = ctxFor(auth, p);
-        const m = await withTenant(ctx, async (tx) => matchTask(await listTasks(tx, ctx, 100), taskRef));
-        if ('none' in m) return JSON.stringify({ error: 'No matching task — call list_tasks.' });
-        let task: { id: string; title: string; createdAt: Date | string };
-        if ('ambiguous' in m) {
-          // Same-title duplicates are one job: record on the newest (the job's update card collects every task's decisions).
-          if (new Set(m.ambiguous.map((x) => normalizeJobTitle(x.title))).size !== 1) {
-            return JSON.stringify({ ambiguous: true, note: 'Several tasks match — ask the owner which job, or call again with the task id. Do not guess.', candidates: m.ambiguous.slice(0, 10).map((x) => ({ id: x.id, title: x.title, status: x.status })) });
+        // No task named → workspace-wide guidance. Deliberate: canon that governs every job in the workspace can
+        // be recorded before any of those jobs exist, instead of forcing a dispatch first and a correction after.
+        let task: { id: string; title: string; createdAt: Date | string } | null = null;
+        if (taskRef) {
+          const ctx = ctxFor(auth, p);
+          const m = await withTenant(ctx, async (tx) => matchTask(await listTasks(tx, ctx, 100), taskRef));
+          if ('none' in m) return JSON.stringify({ error: 'No matching task — call list_tasks.' });
+          if ('ambiguous' in m) {
+            // Same-title duplicates are one job: record on the newest (the job's update card collects every task's decisions).
+            if (new Set(m.ambiguous.map((x) => normalizeJobTitle(x.title))).size !== 1) {
+              return JSON.stringify({ ambiguous: true, note: 'Several tasks match — ask the owner which job, or call again with the task id. Do not guess.', candidates: m.ambiguous.slice(0, 10).map((x) => ({ id: x.id, title: x.title, status: x.status })) });
+            }
+            task = [...m.ambiguous].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0]!;
+          } else {
+            task = m.task;
           }
-          task = [...m.ambiguous].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0]!;
-        } else {
-          task = m.task;
         }
-        addProposal({ kind: 'record_decision', projectKey: p.key, workspaceName: p.name, taskId: task.id, taskTitle: task.title, title, statement });
+        addProposal({ kind: 'record_decision', projectKey: p.key, workspaceName: p.name, taskId: task?.id ?? null, taskTitle: task?.title ?? null, title, statement });
         return JSON.stringify({
           prepared: true,
-          note: `Prepared for the owner to confirm: record "${title}" as a decision on "${task.title}" in ${p.name}. Once confirmed, every later run of that task and the job's update card carry it. Nothing is recorded yet — do not claim it is saved.`,
+          scope: task ? 'task' : 'workspace',
+          note: task
+            ? `Prepared for the owner to confirm: record "${title}" as a decision on "${task.title}" in ${p.name}. Once confirmed, every later run of that task and the job's update card carry it. Nothing is recorded yet — do not claim it is saved.`
+            : `Prepared for the owner to confirm: record "${title}" as WORKSPACE-WIDE guidance in ${p.name} (no task — it applies to every job there, including jobs that do not exist yet). Once confirmed, every run in the workspace is given it. Nothing is recorded yet — do not claim it is saved.`,
         });
       }
       case 'propose_record_batch': {
@@ -1877,9 +1887,9 @@ export function createOpsChatToolset(auth: AuthScope): OpsChatToolset {
           answers.push({ questionId: q.questionId, question: q.question, answer: a.answer });
         }
         let task: { id: string; title: string } | null = null;
-        if (decisionsIn.length > 0) {
-          const taskRef = argStr(input, 'task');
-          if (!taskRef) return JSON.stringify({ error: 'task is required when recording decisions.' });
+        const taskRef = argStr(input, 'task');
+        // No task named → the decisions on this card are workspace-wide guidance (same rule as propose_record_decision).
+        if (decisionsIn.length > 0 && taskRef) {
           const ctx = ctxFor(auth, p);
           const m = await withTenant(ctx, async (tx) => matchTask(await listTasks(tx, ctx, 100), taskRef));
           if ('none' in m) return JSON.stringify({ error: 'No matching task — call list_tasks.' });
@@ -1903,7 +1913,7 @@ export function createOpsChatToolset(auth: AuthScope): OpsChatToolset {
         });
         return JSON.stringify({
           prepared: true,
-          note: `Prepared ONE card for the owner to confirm with one tap: ${answers.length} answer(s) and ${decisionsIn.length} decision(s) in ${p.name}${task ? ` (decisions on "${task.title}")` : ''}. All are recorded together, or none. Nothing is recorded yet — do not claim it is saved.`,
+          note: `Prepared ONE card for the owner to confirm with one tap: ${answers.length} answer(s) and ${decisionsIn.length} decision(s) in ${p.name}${decisionsIn.length > 0 ? (task ? ` (decisions on "${task.title}")` : ' (decisions as WORKSPACE-WIDE guidance — no task, so they apply to every job there)') : ''}. All are recorded together, or none. Nothing is recorded yet — do not claim it is saved.`,
         });
       }
       case 'list_decision_candidates': {

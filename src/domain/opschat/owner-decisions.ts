@@ -15,9 +15,11 @@ import { acceptDecision, createDecision } from '@/domain/decisions/decisions';
  *     accepted). Runs inject only ACCEPTED guidance, so none of them ever reached a run, and Ops Chat had no way to
  *     accept them.
  *
- * Both paths below are owner-confirmed cards (the confirm route calls these); a tool only proposes. A decision is
- * recorded as ACCEPTED, TASK-SCOPED GUIDANCE on the job's task: decision memory injects it into every later run of
- * that task, and the job's update card carries it into the update task (recordedJobDecisions / loadUpdateBasis).
+ * Both paths below are owner-confirmed cards (the confirm route calls these); a tool only proposes. A decision for
+ * ONE JOB is recorded as ACCEPTED, TASK-SCOPED GUIDANCE on that job's task: decision memory injects it into every
+ * later run of that task, and the job's update card carries it into the update task (recordedJobDecisions /
+ * loadUpdateBasis). A decision about the WHOLE WORKSPACE is recorded as accepted workspace guidance with no task —
+ * the only way to state canon before the tasks it governs exist (see recordOwnerDecision).
  */
 
 /** At most this many candidates on one accept card. */
@@ -86,20 +88,37 @@ export async function loadDecisionCandidates(tx: DbTx, ctx: TenantContext, ids: 
 
 const taskGuidance = (taskId: string) => ({ applicability: 'guidance' as const, scope: 'task' as const, scopeTaskId: taskId, scopeObjectiveId: null, effectiveUntil: null });
 
-/** Confirm path: record the owner's decision on the task as accepted, task-scoped guidance. Admin only (acceptDecision). */
+/**
+ * Workspace-wide guidance, for a decision the owner states about the WHOLE workspace rather than one job —
+ * typically before any task exists to hang it on. Deliberately un-anchored (no scope target, no originating
+ * task): selectRelevantDecisions treats that as "applies to any run in this workspace", at the lowest
+ * relevance tier so job-specific guidance always outranks it.
+ */
+const workspaceGuidance = { applicability: 'guidance' as const, scope: 'workspace' as const, scopeTaskId: null, scopeObjectiveId: null, effectiveUntil: null };
+
+/**
+ * Confirm path: record the owner's decision as accepted guidance. Admin only (acceptDecision).
+ *
+ * With a task it is TASK-scoped — the narrowest scope the evidence supports, and still the default whenever the
+ * decision is about one job. With `taskId: null` it is WORKSPACE-scoped, which is the only way to record canon
+ * BEFORE any task exists. That gap used to force an impossible order (record the canon first, but a decision
+ * needed a task, but the task was the thing the canon had to govern), so canon was either dispatched blind or
+ * copied onto each task after the fact.
+ */
 export async function recordOwnerDecision(
   tx: DbTx,
   ctx: TenantContext,
-  input: { taskId: string; title: string; statement: string },
+  input: { taskId: string | null; title: string; statement: string },
 ): Promise<{ decisionId: string }> {
+  const guidance = input.taskId === null ? workspaceGuidance : taskGuidance(input.taskId);
   const decisionId = await createDecision(tx, ctx, OWNER_DECISION_AUTHOR, {
     title: input.title,
     summary: input.statement,
     rationale: 'Stated by the owner in Ops Chat and confirmed on a card.',
-    ...taskGuidance(input.taskId),
+    ...guidance,
     originatingTaskId: input.taskId,
   });
-  await acceptDecision(tx, ctx, decisionId, taskGuidance(input.taskId));
+  await acceptDecision(tx, ctx, decisionId, guidance);
   return { decisionId };
 }
 
