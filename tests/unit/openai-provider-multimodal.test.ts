@@ -37,7 +37,7 @@ function baseRequest(turns: AgentRequest['turns']): AgentRequest {
   };
 }
 
-describe('OpenAIProvider â€” multimodal TurnDocument and TurnImage mapping', () => {
+describe('OpenAIProvider — multimodal TurnDocument and TurnImage mapping', () => {
   beforeEach(() => {
     createMock.mockReset();
     createMock.mockResolvedValue({
