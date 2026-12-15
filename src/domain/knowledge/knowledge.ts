@@ -64,6 +64,15 @@ export const createKnowledgeSchema = z.object({
   expiresAt: z.coerce.date().nullable().default(null),
   /** Human authors may activate immediately — the author IS the approver (still NOT verification). */
   activate: z.boolean().default(false),
+  /**
+   * Pin at creation. Defaults false, so nothing becomes universal context by accident. Until this
+   * existed the column was WRITE-UNREACHABLE from the app — see `setKnowledgePinned` for why that
+   * mattered. Pinning only means anything for an ACTIVE item, so `activate` is required alongside it.
+   */
+  pinned: z.boolean().default(false),
+}).refine((v) => !v.pinned || v.activate, {
+  message: 'A pinned item must be activated — pinning only affects active knowledge.',
+  path: ['pinned'],
 });
 
 /** Validate a knowledge scope target belongs to this workspace; workspace scope carries no target. */
@@ -95,6 +104,8 @@ export interface KnowledgeRow {
   version: number;
   supersedes: string | null;
   status: KnowledgeStatus;
+  /** True = reaches EVERY run of the workspace, bypassing lexical relevance. */
+  pinned: boolean;
   source: KnowledgeSource;
   verification: string;
   approvedAt: Date | null;
@@ -109,6 +120,7 @@ const rowSelection = {
   version: knowledgeItems.version,
   supersedes: knowledgeItems.supersedes,
   status: knowledgeItems.status,
+  pinned: knowledgeItems.pinned,
   source: knowledgeItems.source,
   verification: knowledgeItems.verification,
   approvedAt: knowledgeItems.approvedAt,
@@ -167,6 +179,7 @@ export async function createKnowledge(
       title: parsed.data.title,
       body: parsed.data.body,
       status: parsed.data.activate ? 'active' : 'draft',
+      pinned: parsed.data.pinned,
       source: 'manual',
       // Epistemic basis is set at creation; verification is ALWAYS unverified here (activation ≠
       // verification). Scope/disclosure/temporal facts carry through.
@@ -190,9 +203,55 @@ export async function createKnowledge(
     action: parsed.data.activate ? 'knowledge.created_active' : 'knowledge.created_draft',
     entityType: 'knowledge_item',
     entityId: itemId,
-    detail: { title: parsed.data.title, kind: parsed.data.kind },
+    detail: { title: parsed.data.title, kind: parsed.data.kind, pinned: parsed.data.pinned },
   });
   return itemId;
+}
+
+/**
+ * Pin or unpin an ACTIVE knowledge item.
+ *
+ * Why this function has to exist: `knowledge_items.pinned` is what makes an item bypass lexical
+ * relevance and reach EVERY run of the workspace (see the column comment in db/schema/tables.ts).
+ * The schema documented that guarantee from the start, but nothing in the application could ever
+ * WRITE the column — `createKnowledge` omitted it, there was no update path, and the UI offered only
+ * activate/archive. So the mechanism was readable and enforced at selection time while being
+ * unreachable from the product, and an operator who needed a universal fact had no way to say so.
+ * (Observed consequence: a workspace was seeded with nine items whose TITLES began "PINNED:" while
+ * `pinned` stayed false on every one, so the universal guarantee was never actually in force.)
+ *
+ * Pinning is gated to workspace admins at the action layer, because it decides what every employee
+ * is told on every run — a stronger act than ordinary curation.
+ *
+ * Restricted to ACTIVE items on purpose: run-context selection filters `status = 'active'`, so a
+ * pinned draft or a pinned archived item would be an inert flag that reads as a live guarantee.
+ * Unpinning is always allowed, so a mistake is never trapped behind that rule.
+ */
+export async function setKnowledgePinned(
+  tx: DbTx,
+  ctx: TenantContext,
+  itemId: string,
+  pinned: boolean,
+): Promise<void> {
+  const item = await getItem(tx, ctx, itemId);
+  if (item.pinned === pinned) {
+    throw new ConflictError(pinned ? 'This item is already pinned.' : 'This item is not pinned.');
+  }
+  if (pinned && item.status !== 'active') {
+    throw new ConflictError('Only an active item can be pinned — activate it first.');
+  }
+
+  await tx
+    .update(knowledgeItems)
+    .set({ pinned, updatedAt: new Date() })
+    .where(and(eq(knowledgeItems.id, itemId), scopeWhere(ctx)));
+
+  await writeAudit(tx, ctx, {
+    action: pinned ? 'knowledge.pinned' : 'knowledge.unpinned',
+    entityType: 'knowledge_item',
+    entityId: itemId,
+    detail: { title: item.title, version: item.version },
+  });
 }
 
 /**

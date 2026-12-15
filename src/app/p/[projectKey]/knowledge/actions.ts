@@ -13,6 +13,7 @@ import {
   createKnowledge,
   recordSupportJudgment,
   reviseKnowledge,
+  setKnowledgePinned,
   setKnowledgeVerification,
 } from '@/domain/knowledge/knowledge';
 import {
@@ -29,6 +30,7 @@ export interface KnowledgeMutationState {
 async function mutation(
   formData: FormData,
   fn: (ctx: Awaited<ReturnType<typeof requireTenant>>) => Promise<void>,
+  opts?: { adminOnly?: boolean },
 ): Promise<KnowledgeMutationState> {
   const projectKey = String(formData.get('projectKey') ?? '');
   if (!projectKey) return { error: 'Invalid request.' };
@@ -36,6 +38,11 @@ async function mutation(
     const ctx = await requireTenant(projectKey);
     // Knowledge shapes what every employee believes: read-only viewers never curate it.
     if (ctx.projectRole === 'viewer') return { error: 'Viewers cannot modify knowledge.' };
+    // Pinning goes further than curating — it decides what EVERY employee is told on EVERY run — so
+    // it follows the same admin bar as editing employees or issuing runner keys.
+    if (opts?.adminOnly && ctx.projectRole !== 'admin') {
+      return { error: 'Only workspace admins can pin or unpin knowledge.' };
+    }
     await fn(ctx);
   } catch (err) {
     if (!(err instanceof AppError)) log.error('knowledge mutation failed', { err });
@@ -166,6 +173,26 @@ export async function submitKnowledgeStatus(
     withTenant(ctx, (tx) =>
       op === 'activate' ? activateKnowledge(tx, ctx, itemId) : archiveKnowledge(tx, ctx, itemId),
     ),
+  );
+}
+
+/**
+ * Pin / unpin an active item. Separate from submitKnowledgeStatus because the authorization differs:
+ * pinning is admin-only, while activate/archive is open to members.
+ */
+export async function submitKnowledgePinned(
+  _prev: KnowledgeMutationState,
+  formData: FormData,
+): Promise<KnowledgeMutationState> {
+  const itemId = String(formData.get('itemId') ?? '');
+  const op = String(formData.get('op') ?? '');
+  if (!z.string().uuid().safeParse(itemId).success || !['pin', 'unpin'].includes(op)) {
+    return { error: 'Invalid request.' };
+  }
+  return mutation(
+    formData,
+    (ctx) => withTenant(ctx, (tx) => setKnowledgePinned(tx, ctx, itemId, op === 'pin')),
+    { adminOnly: true },
   );
 }
 
