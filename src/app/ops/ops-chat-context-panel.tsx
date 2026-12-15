@@ -16,6 +16,7 @@ const TONE: Record<PanelJob['state'], string> = {
   running: 'text-[var(--accent)]',
   ready: 'text-[#7bd88f]',
   draft: 'text-[#e5c07b]',
+  rejected: 'text-[var(--danger)]',
   needs_approval: 'text-[#e5c07b]',
   failed: 'text-[var(--danger)]',
   no_run: 'text-[var(--muted)]',
@@ -112,6 +113,7 @@ export function OpsChatContextPanel({ panel, usage }: { panel: ConversationPanel
                   <span>{j.label}</span>
                 )}
                 {j.state === 'draft' ? <span className="text-[#e5c07b]"> (unreviewed)</span> : null}
+                {j.state === 'rejected' ? <span className="text-[var(--danger)]"> (rejected by reviewer)</span> : null}
               </li>
             ))}
           </ul>

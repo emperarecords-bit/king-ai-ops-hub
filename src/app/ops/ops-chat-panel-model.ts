@@ -51,6 +51,7 @@ export const STATE_LABEL: Record<PanelJob['state'], string> = {
   running: 'Working',
   ready: 'Done',
   draft: 'Unreviewed draft',
+  rejected: 'Rejected by reviewer',
   needs_approval: 'Needs your approval',
   failed: 'Failed',
   no_run: 'Not started',
@@ -134,5 +135,5 @@ export function conversationPanel(messages: ReadonlyArray<{ id: string; cards?: 
   }
 
   decisions.reverse();
-  return { jobs, results: jobs.filter((j) => j.state === 'ready' || j.state === 'draft'), needsYou, decisions };
+  return { jobs, results: jobs.filter((j) => j.state === 'ready' || j.state === 'draft' || j.state === 'rejected'), needsYou, decisions };
 }

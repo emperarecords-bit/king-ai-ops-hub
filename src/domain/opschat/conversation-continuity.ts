@@ -18,7 +18,7 @@ import { notFoundSentence } from '@/domain/opschat/deliverables';
  *     and completions since the owner's previous message.
  */
 
-export type CompletionLabel = 'FINAL' | 'UNREVIEWED DRAFT' | 'APPROVAL NEEDED' | 'FAILED';
+export type CompletionLabel = 'FINAL' | 'UNREVIEWED DRAFT' | 'REJECTED' | 'APPROVAL NEEDED' | 'FAILED';
 
 export interface ContinuityCard {
   proposalId: string;
@@ -53,6 +53,7 @@ export interface CompletionEntry {
 const FINISHED: Partial<Record<LinkedRunState, CompletionLabel>> = {
   ready: 'FINAL',
   draft: 'UNREVIEWED DRAFT',
+  rejected: 'REJECTED',
   needs_approval: 'APPROVAL NEEDED',
   failed: 'FAILED',
 };
@@ -186,6 +187,8 @@ export function completionReplyLead(e: Pick<CompletionEntry, 'label' | 'resultLa
       return `Your request ${e.label} has finished.${missing}${what}`;
     case 'UNREVIEWED DRAFT':
       return `Your request ${e.label} has finished — it is an UNREVIEWED DRAFT (review was required but did not happen), so it is not final.${missing}${what}`;
+    case 'REJECTED':
+      return `Your request ${e.label} has finished, but the reviewer REJECTED it and no revision was produced, so it is not final.${missing}${what}`;
     case 'APPROVAL NEEDED':
       return `Your request ${e.label} has finished, but it proposed an action that needs your approval before the work is done.${missing}${what}`;
     case 'FAILED':

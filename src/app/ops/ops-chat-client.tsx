@@ -61,6 +61,7 @@ const RUN_POLL_MAX_MS = 120_000;
 const COMPLETION_TONE: Record<CompletionLabel, string> = {
   FINAL: 'text-[var(--success,#6bbf73)]',
   'UNREVIEWED DRAFT': 'text-[var(--warning,#d9a441)]',
+  REJECTED: 'text-[var(--danger,#c37474)]',
   'APPROVAL NEEDED': 'text-[var(--warning,#d9a441)]',
   FAILED: 'text-[var(--danger,#c37474)]',
 };

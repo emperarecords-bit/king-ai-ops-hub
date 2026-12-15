@@ -4,6 +4,7 @@ import { log } from '@/lib/log';
 import { opsChatProposals, projects, runs, tasks } from '@/db/schema';
 import { describeLinkedRun } from '@/domain/opschat/linked-run-view';
 import { deliverablesNotFound } from '@/domain/opschat/deliverables';
+import { type ReviewVerdict } from '@/types/domain';
 import { type OpsChatRunLink } from '@/domain/notifications/ops-chat-link';
 
 /**
@@ -25,6 +26,10 @@ export interface RunFinish {
   taskId: string;
   outcome: 'completed' | 'failed';
   reviewOutcome: string | null;
+  /** Verdict of the last SUCCESSFUL review step of this run; null when none ran or it failed. */
+  reviewVerdict: ReviewVerdict | null;
+  /** True when a revision step ran AND succeeded. */
+  hasSuccessfulRevision: boolean;
   resultChars: number;
   errorMessage: string | null;
   finishedAt: Date;
@@ -62,6 +67,8 @@ export async function buildOpsChatRunNotice(tx: DbTx, f: RunFinish): Promise<Ops
       id: f.runId,
       status: f.outcome,
       reviewOutcome: f.reviewOutcome,
+      reviewVerdict: f.reviewVerdict,
+      hasSuccessfulRevision: f.hasSuccessfulRevision,
       startedAt: run.startedAt,
       finishedAt: f.finishedAt,
       resultChars: f.resultChars,
@@ -71,7 +78,7 @@ export async function buildOpsChatRunNotice(tx: DbTx, f: RunFinish): Promise<Ops
     },
     pendingApprovals: 0, // a run that proposed approvals ends awaiting_approval and is announced by approval_pending
   });
-  const flags = [view.notFound && view.notFound.length > 0 ? 'may be incomplete' : null, view.state === 'draft' ? 'unreviewed draft' : null].filter(Boolean);
+  const flags = [view.notFound && view.notFound.length > 0 ? 'may be incomplete' : null, view.state === 'draft' ? 'unreviewed draft' : null, view.state === 'rejected' ? 'rejected by reviewer' : null].filter(Boolean);
   const title =
     f.outcome === 'failed'
       ? `Ops Chat request failed: ${quoted(task.title)}`

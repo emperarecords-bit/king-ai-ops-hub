@@ -1794,6 +1794,10 @@ async function finalizeCompleted(
         taskId,
         outcome: 'completed',
         reviewOutcome: result.reviewOutcome,
+        // Derived from the steps this run just produced — no extra read, and the same rule the
+        // label uses: the LAST SUCCESSFUL review step, and whether a revision actually succeeded.
+        reviewVerdict: result.steps.filter((s) => s.kind === 'review' && s.succeeded).at(-1)?.verdict ?? null,
+        hasSuccessfulRevision: result.steps.some((s) => s.kind === 'revision' && s.succeeded),
         resultChars: result.consolidated?.length ?? 0,
         errorMessage: null,
         finishedAt: new Date(),
@@ -1834,7 +1838,7 @@ async function finalizeFailed(
     await tx.update(tasks).set({ status: 'failed', updatedAt: new Date() }).where(eq(tasks.id, taskId));
     await writeAudit(tx, ctx, { action: 'run.failed', entityType: 'run', entityId: runId, detail: { reason } });
     // P5b-1: an Ops Chat-started run's failure (already critical + immediate) names the task and links back.
-    const notice = await buildOpsChatRunNoticeSafe(tx, { runId, taskId, outcome: 'failed', reviewOutcome: null, resultChars: 0, errorMessage: reason, finishedAt: new Date() });
+    const notice = await buildOpsChatRunNoticeSafe(tx, { runId, taskId, outcome: 'failed', reviewOutcome: null, reviewVerdict: null, hasSuccessfulRevision: false, resultChars: 0, errorMessage: reason, finishedAt: new Date() });
     await enqueueNotificationSafe(
       tx,
       ctx,
