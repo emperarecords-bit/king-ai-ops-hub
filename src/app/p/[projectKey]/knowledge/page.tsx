@@ -56,6 +56,13 @@ function TitleLink({ projectKey, r }: { projectKey: string; r: KnowledgePortfoli
   );
 }
 
+/** Pin state belongs next to the title: it is the difference between "considered when relevant" and
+ *  "sent to every run", and a title alone can claim it without it being true. */
+function PinChip({ r }: { r: KnowledgePortfolioReference }) {
+  if (!r.pinned) return null;
+  return <Chip tone="accent">Pinned — every run</Chip>;
+}
+
 /** Available & Use-With-Qualification: compact facts, led by how it was formed. No zero-application
  *  boilerplate; the workspace-internal default is not chipped (only `restricted` is noteworthy). */
 function FactCard({ projectKey, r }: { projectKey: string; r: KnowledgePortfolioReference }) {
@@ -64,7 +71,10 @@ function FactCard({ projectKey, r }: { projectKey: string; r: KnowledgePortfolio
     <li className="rounded-md border border-[var(--border)] p-3">
       <div className="mb-1 flex items-center justify-between gap-3">
         <TitleLink projectKey={projectKey} r={r} />
-        <Chip tone="accent">{CATEGORY_LABEL[d.category] ?? d.category}</Chip>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <PinChip r={r} />
+          <Chip tone="accent">{CATEGORY_LABEL[d.category] ?? d.category}</Chip>
+        </div>
       </div>
       <div className="flex flex-wrap gap-1.5 text-xs text-[var(--muted)]">
         <Chip>{d.formation.phrase}</Chip>

@@ -19,6 +19,7 @@ import {
   listConsumerKnowledgeApplications,
   reviseKnowledge,
   selectRelevantKnowledge,
+  setKnowledgePinned,
   setKnowledgeVerification,
 } from '@/domain/knowledge/knowledge';
 
@@ -197,6 +198,82 @@ describe.skipIf(!available)('knowledge retrieval is relevance-gated (not wholesa
     expect(hit).toBeDefined();
     expect(hit.reason).toMatch(/^subject:/); // matched terms preserved for the trail
     expect(hit.reason).toMatch(/postgres|database|schema/);
+  });
+
+
+  // ── Pinning: the universal-context guarantee, now actually settable ──────────────────────────
+  //
+  // `pinned` was declared in the schema and read by selection from the start, but NOTHING in the
+  // application could write it — so the guarantee the column documents was never establishable. These
+  // cover the behaviour that makes it real, not merely the column value.
+
+  it('a PINNED item is selected for a completely unrelated query — relevance is bypassed', async () => {
+    const pinnable = await withTenant(ctx, (tx) =>
+      createKnowledge(tx, ctx, { title: 'Owner law: never contact a customer directly', body: 'Escalate to the owner first.', kind: 'policy', activate: true }),
+    );
+    // Unpinned first: no shared subject with the query ⇒ omitted (the baseline).
+    const before = await withTenant(ctx, (tx) =>
+      selectRelevantKnowledge(tx, ctx, { consumerType: 'task_run', queryText: 'render the blender turntable at 1080p' }),
+    );
+    expect(before.find((k) => k.id === pinnable)).toBeUndefined();
+
+    await withTenant(ctx, (tx) => setKnowledgePinned(tx, ctx, pinnable, true));
+
+    const after = await withTenant(ctx, (tx) =>
+      selectRelevantKnowledge(tx, ctx, { consumerType: 'task_run', queryText: 'render the blender turntable at 1080p' }),
+    );
+    const hit = after.find((k) => k.id === pinnable);
+    expect(hit).toBeDefined();
+    expect(hit!.reason).toBe('pinned'); // not 'subject:…' — it did not match, it was pinned
+  });
+
+  it('unpinning returns the item to relevance-only selection', async () => {
+    const id = await withTenant(ctx, (tx) =>
+      createKnowledge(tx, ctx, { title: 'Pinned then released', body: 'Temporary universal note.', kind: 'fact', activate: true, pinned: true }),
+    );
+    const q = { consumerType: 'task_run' as const, queryText: 'unrelated kitchen cabinet hinge inventory' };
+    expect((await withTenant(ctx, (tx) => selectRelevantKnowledge(tx, ctx, q))).find((k) => k.id === id)).toBeDefined();
+
+    await withTenant(ctx, (tx) => setKnowledgePinned(tx, ctx, id, false));
+    expect((await withTenant(ctx, (tx) => selectRelevantKnowledge(tx, ctx, q))).find((k) => k.id === id)).toBeUndefined();
+  });
+
+  it('createKnowledge can pin at creation, and reports pin state back through listKnowledge', async () => {
+    const pinnedId = await withTenant(ctx, (tx) =>
+      createKnowledge(tx, ctx, { title: 'Pinned at birth', body: 'Universal from the first moment.', kind: 'policy', activate: true, pinned: true }),
+    );
+    // Default stays false — nothing becomes universal context by accident.
+    const plainId = await withTenant(ctx, (tx) =>
+      createKnowledge(tx, ctx, { title: 'Not pinned at birth', body: 'Ordinary note.', kind: 'fact', activate: true }),
+    );
+    const rows = await withTenant(ctx, (tx) => listKnowledge(tx, ctx));
+    expect(rows.find((r) => r.id === pinnedId)?.pinned).toBe(true);
+    expect(rows.find((r) => r.id === plainId)?.pinned).toBe(false);
+  });
+
+  it('pinning a non-active item is refused, and re-pinning conflicts; unpinning is always allowed', async () => {
+    const draft = await withTenant(ctx, (tx) =>
+      createKnowledge(tx, ctx, { title: 'Draft that must not be pinned', body: 'Selection filters active, so a pinned draft would be an inert promise.', kind: 'fact', activate: false }),
+    );
+    await expect(withTenant(ctx, (tx) => setKnowledgePinned(tx, ctx, draft, true))).rejects.toThrow(ConflictError);
+
+    const live = await withTenant(ctx, (tx) =>
+      createKnowledge(tx, ctx, { title: 'Pin conflict case', body: 'Body.', kind: 'fact', activate: true, pinned: true }),
+    );
+    await expect(withTenant(ctx, (tx) => setKnowledgePinned(tx, ctx, live, true))).rejects.toThrow(ConflictError);
+    await withTenant(ctx, (tx) => setKnowledgePinned(tx, ctx, live, false));
+    await expect(withTenant(ctx, (tx) => setKnowledgePinned(tx, ctx, live, false))).rejects.toThrow(ConflictError);
+  });
+
+  it('a pinned item that is later archived stops reaching runs', async () => {
+    const id = await withTenant(ctx, (tx) =>
+      createKnowledge(tx, ctx, { title: 'Pinned then retired', body: 'Was universal, now retired.', kind: 'fact', activate: true, pinned: true }),
+    );
+    await withTenant(ctx, (tx) => archiveKnowledge(tx, ctx, id));
+    const picked = await withTenant(ctx, (tx) =>
+      selectRelevantKnowledge(tx, ctx, { consumerType: 'task_run', queryText: 'anything at all, pinning must not outlive activation' }),
+    );
+    expect(picked.find((k) => k.id === id)).toBeUndefined();
   });
 
   it('drafts, archived, and superseded versions are never selected; one version at most', async () => {

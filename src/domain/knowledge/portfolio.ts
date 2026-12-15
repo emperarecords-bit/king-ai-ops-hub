@@ -35,6 +35,12 @@ export interface KnowledgePortfolioReference {
   id: string;
   version: number;
   kind: string;
+  /**
+   * True = this record reaches EVERY run of the workspace, bypassing lexical relevance. Surfaced here
+   * because the Portfolio is where an operator SURVEYS the workspace: without it, a record whose title
+   * merely CLAIMS to be pinned is indistinguishable from one that genuinely is.
+   */
+  pinned: boolean;
   group: KnowledgePortfolioGroup;
   descriptor: KnowledgeConversationDescriptor;
   /** Cross-cutting evidence-backed concerns (the Needs-Review lens); empty for a clean record. */
@@ -156,6 +162,7 @@ async function assembleReference(
     id: row.id,
     version: row.version,
     kind: row.kind,
+    pinned: row.pinned,
     group,
     descriptor,
     concerns,
@@ -198,6 +205,7 @@ interface PortfolioRow {
   kind: string;
   version: number;
   status: 'draft' | 'active' | 'archived';
+  pinned: boolean;
   source: string;
   epistemicBasis: PortfolioRaw['epistemicBasis'];
   verification: PortfolioRaw['verification'];
@@ -232,6 +240,7 @@ async function loadRows(tx: DbTx, ctx: TenantContext): Promise<PortfolioRow[]> {
       kind: knowledgeItems.kind,
       version: knowledgeItems.version,
       status: knowledgeItems.status,
+      pinned: knowledgeItems.pinned,
       source: knowledgeItems.source,
       epistemicBasis: knowledgeItems.epistemicBasis,
       verification: knowledgeItems.verification,

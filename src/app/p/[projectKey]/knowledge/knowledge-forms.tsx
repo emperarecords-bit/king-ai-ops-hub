@@ -4,6 +4,7 @@ import { useActionState, useState } from 'react';
 import {
   submitKnowledge,
   submitKnowledgeRevision,
+  submitKnowledgePinned,
   submitKnowledgeStatus,
   type KnowledgeMutationState,
 } from './actions';
@@ -99,6 +100,49 @@ export function KnowledgeStatusButtons({
       ) : null}
       <button name="op" value="archive" disabled={pending} className={smallBtn}>
         {status === 'draft' ? 'Discard' : 'Retire'}
+      </button>
+      <ErrorNote error={state.error} />
+    </form>
+  );
+}
+
+/**
+ * Pin / unpin, admin-only. Rendered only for ACTIVE items: run-context selection filters on
+ * `status = 'active'`, so offering it on a draft or a retired item would promise a guarantee that
+ * cannot take effect. The label says what it DOES ("every run") rather than naming the flag, because
+ * the whole failure this fixes was an operator writing "PINNED:" into a title and believing it.
+ */
+export function KnowledgePinButton({
+  projectKey,
+  itemId,
+  status,
+  pinned,
+  isAdmin,
+}: {
+  projectKey: string;
+  itemId: string;
+  status: string;
+  pinned: boolean;
+  isAdmin: boolean;
+}) {
+  const [state, formAction, pending] = useActionState(submitKnowledgePinned, initialState);
+  if (status !== 'active' || !isAdmin) return null;
+  return (
+    <form action={formAction} className="flex items-center gap-1">
+      <input type="hidden" name="projectKey" value={projectKey} />
+      <input type="hidden" name="itemId" value={itemId} />
+      <button
+        name="op"
+        value={pinned ? 'unpin' : 'pin'}
+        disabled={pending}
+        className={smallBtn}
+        title={
+          pinned
+            ? 'Stop sending this to every run. It will still reach runs it is relevant to.'
+            : 'Send this to EVERY run of this workspace, regardless of relevance.'
+        }
+      >
+        {pinned ? 'Unpin from every run' : 'Pin to every run'}
       </button>
       <ErrorNote error={state.error} />
     </form>

@@ -4,7 +4,7 @@ import { requireTenant } from '@/domain/auth/guard';
 import { withTenant } from '@/db/tenant';
 import { loadKnowledgeDetail } from '@/domain/knowledge/detail';
 import { Card, PageHeader } from '@/components/ui';
-import { KnowledgeStatusButtons, ReviseKnowledgeForm } from '../knowledge-forms';
+import { KnowledgePinButton, KnowledgeStatusButtons, ReviseKnowledgeForm } from '../knowledge-forms';
 import {
   PromoteProposalForm,
   RejectProposalForm,
@@ -189,6 +189,13 @@ export default async function KnowledgeDetailPage({ params }: { params: Promise<
               <>
                 <ReviseKnowledgeForm projectKey={projectKey} itemId={item.id} currentBody={item.body} />
                 <KnowledgeStatusButtons projectKey={projectKey} itemId={item.id} status={item.status} />
+                <KnowledgePinButton
+                  projectKey={projectKey}
+                  itemId={item.id}
+                  status={item.status}
+                  pinned={item.pinned}
+                  isAdmin={ctx.projectRole === 'admin'}
+                />
                 <VerificationForm projectKey={projectKey} itemId={item.id} />
               </>
             ) : (
