@@ -19,12 +19,33 @@ const facts = (over: Partial<LinkedRunFacts> = {}, run: Partial<NonNullable<Link
   run:
     run === null
       ? null
-      : { id: RUN, status: 'completed', reviewOutcome: 'reviewed', startedAt: new Date('2026-10-20T10:41:05Z'), finishedAt: fin, resultChars: 3948, errorMessage: null, ...run },
+      : { id: RUN, status: 'completed', reviewOutcome: 'reviewed', startedAt: new Date('2026-10-20T10:41:05Z'), finishedAt: fin, resultChars: 3948, errorMessage: null, reviewVerdict: null, hasSuccessfulRevision: false, ...run },
   pendingApprovals: 0,
   ...over,
 });
 
 describe('describeLinkedRun — one sentence, only from the linked rows', () => {
+  it('a reviewer rejection with no revision → rejected, and the sentence says so', () => {
+    const v = describeLinkedRun(facts({}, { reviewOutcome: 'reviewed', reviewVerdict: 'reject' }));
+    expect(v.state).toBe('rejected');
+    expect(v.text).toMatch(/reviewer REJECTED it and no revision was produced/);
+    expect(v.text).not.toMatch(/UNREVIEWED DRAFT/);
+  });
+  it('a rejection that a SUCCESSFUL revision answered is ready, not rejected', () => {
+    const v = describeLinkedRun(facts({}, { reviewOutcome: 'reviewed', reviewVerdict: 'reject', hasSuccessfulRevision: true }));
+    expect(v.state).toBe('ready');
+    expect(v.text).not.toMatch(/REJECTED/);
+  });
+  it('a malformed review (required_unmet carrying verdict=reject) stays an UNREVIEWED DRAFT', () => {
+    const v = describeLinkedRun(facts({}, { reviewOutcome: 'required_unmet', reviewVerdict: 'reject' }));
+    expect(v.state).toBe('draft');
+    expect(v.text).toMatch(/UNREVIEWED DRAFT/);
+    expect(v.text).not.toMatch(/REJECTED/);
+  });
+  it('a pending approval still outranks a rejection', () => {
+    const v = describeLinkedRun(facts({ pendingApprovals: 1 }, { reviewOutcome: 'reviewed', reviewVerdict: 'reject' }));
+    expect(v.state).toBe('needs_approval');
+  });
   it('completed + reviewed → ready, with the finish time', () => {
     const v = describeLinkedRun(facts());
     expect(v).toEqual({ taskId: TASK, runId: RUN, state: 'ready', finishedAt: fin.toISOString(), activeAt: fin.toISOString(), text: 'Finished 2026-10-20 10:42 UTC; its result is ready to read.' });

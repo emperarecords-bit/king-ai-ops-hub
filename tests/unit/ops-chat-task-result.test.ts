@@ -64,7 +64,7 @@ describe('get_task_result — deliverables the result never mentions', () => {
 });
 
 describe('resultLabel — only from stored facts', () => {
-  const f = (o: Partial<ResultRunFacts>): ResultRunFacts => ({ status: 'completed', reviewOutcome: 'reviewed', resultChars: 100, pendingApprovals: 0, ...o });
+  const f = (o: Partial<ResultRunFacts>): ResultRunFacts => ({ status: 'completed', reviewOutcome: 'reviewed', resultChars: 100, pendingApprovals: 0, reviewVerdict: null, hasSuccessfulRevision: false, ...o });
   it('the full matrix', () => {
     expect(resultLabel(null)).toBe('NO RESULT');
     expect(resultLabel(f({ status: 'running' }))).toBe('RUNNING');
@@ -77,7 +77,29 @@ describe('resultLabel — only from stored facts', () => {
     expect(resultLabel(f({ reviewOutcome: null }))).toBe('FINAL');
     expect(resultLabel(f({ resultChars: 0 }))).toBe('NO RESULT');
   });
+  it('REJECTED — a reviewer that genuinely rejected, with no revision to answer it', () => {
+    expect(resultLabel(f({ reviewOutcome: 'reviewed', reviewVerdict: 'reject' }))).toBe('REJECTED');
+    // A revision that RAN AND SUCCEEDED answers the rejection — the engine presents the revised text.
+    expect(resultLabel(f({ reviewOutcome: 'reviewed', reviewVerdict: 'reject', hasSuccessfulRevision: true }))).toBe('FINAL');
+    // Other verdicts are not rejections.
+    expect(resultLabel(f({ reviewOutcome: 'reviewed', reviewVerdict: 'approve' }))).toBe('FINAL');
+    expect(resultLabel(f({ reviewOutcome: 'reviewed', reviewVerdict: 'revise' }))).toBe('FINAL');
+  });
+  it('a PARSE FAILURE is never reported as a reviewer rejection', () => {
+    // The engine records a malformed review as verdict='reject' but sets required_unmet. Reading the
+    // verdict alone would turn "the reviewer could not be parsed" into "the reviewer rejected it".
+    expect(resultLabel(f({ reviewOutcome: 'required_unmet', reviewVerdict: 'reject' }))).toBe('UNREVIEWED DRAFT');
+    // Same for an optional review that degraded.
+    expect(resultLabel(f({ reviewOutcome: 'optional_degraded', reviewVerdict: 'reject' }))).toBe('FINAL');
+    // And a verdict with no review outcome on record is not a rejection either.
+    expect(resultLabel(f({ reviewOutcome: null, reviewVerdict: 'reject' }))).toBe('FINAL');
+  });
+  it('a decision the owner must make still gates a rejected run', () => {
+    expect(resultLabel(f({ reviewOutcome: 'reviewed', reviewVerdict: 'reject', pendingApprovals: 1 }))).toBe('APPROVAL NEEDED');
+  });
   it('guidance never lets a draft be called final', () => {
+    expect(labelGuidance('REJECTED')).toMatch(/never call it final/);
+    expect(labelGuidance('REJECTED')).toMatch(/never present its content as a recommendation/);
     expect(labelGuidance('UNREVIEWED DRAFT')).toMatch(/never call it final/);
     expect(labelGuidance('APPROVAL NEEDED')).toMatch(/not done until those are decided/);
     expect(labelGuidance('FAILED')).toMatch(/do not invent/i);

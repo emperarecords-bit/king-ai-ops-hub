@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { type DbTx } from '@/db/client';
 import { withTenant } from '@/db/tenant';
 import { approvals, runJobs, runs, tasks } from '@/db/schema';
-import { type TenantContext } from '@/types/domain';
+import { type ReviewVerdict, type TenantContext } from '@/types/domain';
 import { describeLinkedRun, RESULT_EXCERPT_CHARS, type LinkedRunFacts, type LinkedRunView } from '@/domain/opschat/linked-run-view';
 import { allStems, briefDeliverables, notFoundHeadings, RESULT_HEADING_SQL_PATTERN } from '@/domain/opschat/deliverables';
 import { UNREVIEWED_DRAFT_BANNER } from '@/orchestration/engine';
@@ -66,6 +66,10 @@ export async function loadLinkedRunFacts(tx: DbTx, proposalIds: readonly string[
       resultChars: sql<number>`coalesce(length(${runs.consolidatedResult}), 0)::int`,
       // Bounded in SQL — the whole result never leaves the database for this view.
       excerpt: sql<string | null>`left(${runs.consolidatedResult}, ${EXCERPT_READ_CHARS})`,
+      // The verdict of the LAST SUCCESSFUL review step, and whether a revision step succeeded. Read as
+      // batched subselects so this view still costs one query for every card on the page.
+      reviewVerdict: sql<string | null>`(select s.verdict from run_steps s where s.run_id = ${runs.id} and s.kind = 'review' and s.succeeded = true order by s.step_number desc limit 1)`,
+      hasSuccessfulRevision: sql<boolean>`exists (select 1 from run_steps s where s.run_id = ${runs.id} and s.kind = 'revision' and s.succeeded = true)`,
     })
     .from(runs)
     .where(inArray(runs.opsChatProposalId, ids))
@@ -135,6 +139,8 @@ export async function loadLinkedRunFacts(tx: DbTx, proposalIds: readonly string[
             finishedAt: run.finishedAt,
             resultChars: Number(run.resultChars),
             errorMessage: run.errorMessage,
+            reviewVerdict: (run.reviewVerdict as ReviewVerdict | null) ?? null,
+            hasSuccessfulRevision: run.hasSuccessfulRevision === true,
             ...(() => {
               const s = stripDraftBanner(run.excerpt, Number(run.resultChars));
               return { excerpt: s.text, excerptTotalChars: s.totalChars };

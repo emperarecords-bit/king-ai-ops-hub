@@ -1374,10 +1374,19 @@ export function createOpsChatToolset(auth: AuthScope): OpsChatToolset {
           const staleForThisRun = stale && run && stale.runId === run.id ? stale : null;
           if (runRef && !run) return JSON.stringify({ workspace: p.name, task: { id: t.id, title: t.title }, error: 'That run is not on this task.' });
           const label = resultLabel(
-            run ? { status: run.status, reviewOutcome: run.reviewOutcome, resultChars: run.result?.length ?? 0, pendingApprovals: run.pendingApprovals } : null,
+            run
+              ? {
+                  status: run.status,
+                  reviewOutcome: run.reviewOutcome,
+                  resultChars: run.result?.length ?? 0,
+                  pendingApprovals: run.pendingApprovals,
+                  reviewVerdict: run.reviewVerdict,
+                  hasSuccessfulRevision: run.hasSuccessfulRevision,
+                }
+              : null,
           );
           // Text is returned only for a completed run that has some; RUNNING / FAILED / NO RESULT carry none.
-          const text = run && run.result && (label === 'FINAL' || label === 'UNREVIEWED DRAFT' || label === 'APPROVAL NEEDED') ? run.result : null;
+          const text = run && run.result && (label === 'FINAL' || label === 'UNREVIEWED DRAFT' || label === 'REJECTED' || label === 'APPROVAL NEEDED') ? run.result : null;
           const slice = text ? sliceResult(text, offset) : null;
           // "Finished" is not "complete": the brief's numbered deliverables this result never mentions.
           const notFound = text ? deliverablesNotFound((await getTask(tx, ctx, t.id)).input, text) : [];

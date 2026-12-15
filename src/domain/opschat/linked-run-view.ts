@@ -10,6 +10,7 @@
  * Pure (no DB, no React) so the exact wording is unit-tested and the browser can import the types.
  */
 
+import { type ReviewVerdict } from '@/types/domain';
 import { notFoundSentence } from '@/domain/opschat/deliverables';
 
 /** The stored facts for ONE card's linked attempt (its newest job and newest run). */
@@ -25,6 +26,10 @@ export interface LinkedRunFacts {
     finishedAt: Date | null;
     resultChars: number;
     errorMessage: string | null;
+    /** Verdict of the last SUCCESSFUL review step (null when none ran or it failed) — never inferred. */
+    reviewVerdict: ReviewVerdict | null;
+    /** True when a revision step ran AND succeeded: the engine then presents the revised text as the result. */
+    hasSuccessfulRevision: boolean;
     /** The first characters of the stored result (read bounded server-side) — for the chat completion reply only. */
     excerpt?: string | null;
     /** Length of the full result the excerpt was cut from (after any server-side banner strip); defaults to resultChars. */
@@ -36,7 +41,7 @@ export interface LinkedRunFacts {
   pendingApprovals: number;
 }
 
-export type LinkedRunState = 'queued' | 'running' | 'ready' | 'draft' | 'needs_approval' | 'failed' | 'no_run';
+export type LinkedRunState = 'queued' | 'running' | 'ready' | 'draft' | 'rejected' | 'needs_approval' | 'failed' | 'no_run';
 
 /** Serializable (no Date) — what the page sends to the browser for one card. */
 export interface LinkedRunView {
@@ -97,13 +102,19 @@ export function describeLinkedRun(f: LinkedRunFacts): LinkedRunView {
           ? ` It proposed ${f.pendingApprovals === 1 ? 'an approval' : `${f.pendingApprovals} approvals`} that ${f.pendingApprovals === 1 ? 'is' : 'are'} waiting on the owner.`
           : '';
       const draftNote = draft ? ' It is an UNREVIEWED DRAFT: review was required but did not happen, so it is not final.' : '';
-      const state: LinkedRunState = f.pendingApprovals > 0 ? 'needs_approval' : draft ? 'draft' : 'ready';
+      // A rejection only counts when the review was genuinely `reviewed` (a malformed review is recorded as
+      // verdict='reject' but lands in required_unmet, i.e. draft) and no revision answered it.
+      const rejected =
+        !draft && run.reviewOutcome === 'reviewed' && run.reviewVerdict === 'reject' && !run.hasSuccessfulRevision;
+      const rejectedNote = rejected ? ' The reviewer REJECTED it and no revision was produced, so it is not final.' : '';
+      const state: LinkedRunState =
+        f.pendingApprovals > 0 ? 'needs_approval' : draft ? 'draft' : rejected ? 'rejected' : 'ready';
       const ex = boundedExcerpt(run.excerpt, run.excerptTotalChars ?? run.resultChars);
       const notFound = run.resultChars > 0 ? (run.notFound ?? []) : [];
       return {
         ...base,
         state,
-        text: `Finished${when}; ${result}.${draftNote}${notFoundSentence(notFound)}${approvals}`,
+        text: `Finished${when}; ${result}.${draftNote}${rejectedNote}${notFoundSentence(notFound)}${approvals}`,
         ...(ex.excerpt ? { excerpt: ex.excerpt, excerptTruncated: ex.truncated } : {}),
         ...(notFound.length > 0 ? { notFound } : {}),
       };

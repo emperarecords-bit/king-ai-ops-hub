@@ -29,7 +29,7 @@ describe('draft banner is stripped before the excerpt is bounded', () => {
   it('the bounded excerpt is then judged against the stripped length', () => {
     const v = describeLinkedRun({
       proposalId: 'p', taskId: 't', job: null, pendingApprovals: 0,
-      run: { id: 'r', status: 'completed', reviewOutcome: 'required_unmet', startedAt: null, finishedAt: new Date('2026-10-22T02:00:52Z'), resultChars: REPORT.length + UNREVIEWED_DRAFT_BANNER.length + 2, errorMessage: null, excerpt: REPORT, excerptTotalChars: REPORT.length },
+      run: { id: 'r', status: 'completed', reviewOutcome: 'required_unmet', startedAt: null, finishedAt: new Date('2026-10-22T02:00:52Z'), resultChars: REPORT.length + UNREVIEWED_DRAFT_BANNER.length + 2, errorMessage: null, reviewVerdict: null, hasSuccessfulRevision: false, excerpt: REPORT, excerptTotalChars: REPORT.length },
     });
     expect(v.excerpt).toBe(REPORT);
     expect(v.excerptTruncated).toBe(false);

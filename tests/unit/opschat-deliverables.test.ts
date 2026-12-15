@@ -162,7 +162,7 @@ describe('what the owner is told', () => {
       proposalId: 'p',
       taskId: 't',
       job: null,
-      run: { id: 'r', status: 'completed', reviewOutcome: 'required_unmet', startedAt: new Date('2026-10-22T01:59:56Z'), finishedAt: new Date('2026-10-22T02:00:52Z'), resultChars: 1113, errorMessage: null, notFound: missing },
+      run: { id: 'r', status: 'completed', reviewOutcome: 'required_unmet', startedAt: new Date('2026-10-22T01:59:56Z'), finishedAt: new Date('2026-10-22T02:00:52Z'), resultChars: 1113, errorMessage: null, reviewVerdict: null, hasSuccessfulRevision: false, notFound: missing },
       pendingApprovals: 0,
     });
     expect(v.text).toContain('Not found in the result: "Ductwork sizing", "Vendor-ready material list" — it may be incomplete; check before relying on it.');

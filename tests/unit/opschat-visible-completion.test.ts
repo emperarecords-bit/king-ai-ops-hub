@@ -87,7 +87,7 @@ describe('describeLinkedRun carries the excerpt only for a finished run with tex
     proposalId: 'p',
     taskId: 't',
     job: null,
-    run: { id: 'r', status, reviewOutcome: 'required_unmet', startedAt: new Date('2026-10-22T01:59:56Z'), finishedAt: status === 'running' ? null : new Date('2026-10-22T02:00:52Z'), resultChars, errorMessage: status === 'failed' ? 'boom' : null, excerpt },
+    run: { id: 'r', status, reviewOutcome: 'required_unmet', startedAt: new Date('2026-10-22T01:59:56Z'), finishedAt: status === 'running' ? null : new Date('2026-10-22T02:00:52Z'), resultChars, errorMessage: status === 'failed' ? 'boom' : null, reviewVerdict: null, hasSuccessfulRevision: false, excerpt },
     pendingApprovals: 0,
   });
   it('completed → excerpt (bounded); the owner-facing sentence never contains result text', () => {
