@@ -48,13 +48,23 @@ export default async function ProjectLayout({
             switch
           </Link>
         </div>
-        {/* The owner's cross-workspace Inbox is reachable from EVERY workspace, always. */}
-        <Link
-          href="/inbox"
-          className="mb-3 block rounded-md border border-[var(--border)] px-2 py-1.5 text-sm font-semibold text-[var(--accent)] hover:border-[var(--accent)]"
-        >
-          Inbox
-        </Link>
+        {/* The owner's cross-workspace front doors are reachable from EVERY workspace, always:
+            the Inbox for what needs a decision, Ops Chat for asking. Without the second, a
+            workspace is a one-way door — the rail leads in and nothing leads back to chat. */}
+        <div className="mb-3 space-y-1">
+          <Link
+            href="/inbox"
+            className="block rounded-md border border-[var(--border)] px-2 py-1.5 text-sm font-semibold text-[var(--accent)] hover:border-[var(--accent)]"
+          >
+            Inbox
+          </Link>
+          <Link
+            href="/ops"
+            className="block rounded-md border border-[var(--border)] px-2 py-1.5 text-sm font-semibold text-[var(--foreground)] hover:border-[var(--foreground)]"
+          >
+            Ops Chat
+          </Link>
+        </div>
         {/* Mobile: a collapsed menu so the workspace nav never pushes content down or sideways. */}
         <details className="md:hidden">
           <summary className="cursor-pointer px-2 py-1 text-sm text-[var(--muted)]">Menu</summary>

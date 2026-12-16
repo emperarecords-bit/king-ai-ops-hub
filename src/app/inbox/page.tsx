@@ -63,9 +63,12 @@ export default async function InboxPage() {
             : `${inbox.items.length} decision${inbox.items.length === 1 ? '' : 's'} · ${questions.length} question${questions.length === 1 ? '' : 's'}${questionGroups.length < questions.length ? ` (${questionGroups.length} distinct)` : ''} for you.`
         }
       />
-      <div className="text-sm">
+      <div className="flex gap-4 text-sm">
         <Link href="/projects" className="underline opacity-70 hover:opacity-100">
           ← Morning Briefing
+        </Link>
+        <Link href="/ops" className="underline opacity-70 hover:opacity-100">
+          Ops Chat →
         </Link>
       </div>
 
