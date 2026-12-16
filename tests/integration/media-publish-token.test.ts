@@ -42,7 +42,6 @@ const db = getSetupDb();
 let orgId = '';
 let userId = '';
 let ctxA: TenantContext;
-let ctxB: TenantContext;
 let keyA = '';
 let keyB = '';
 
@@ -79,7 +78,7 @@ beforeAll(async () => {
   const b = await seedProject('mediapubB');
   ctxA = a.ctx;
   keyA = a.key;
-  ctxB = b.ctx;
+  // Only B’s KEY is needed: the cross-workspace case aims A’s credential at it.
   keyB = b.key;
 });
 afterAll(async () => {
