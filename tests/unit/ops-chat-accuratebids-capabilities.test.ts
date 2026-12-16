@@ -18,6 +18,24 @@ const FULL = {
 };
 
 describe('accurateBidsCapabilityContext', () => {
+  // The receipt tray, added 2026-12-16. It has its OWN url secret, so it must announce itself
+  // only when that one is set — not ride along on the quote/invoice URLs.
+  it('the receipt tray announces itself only when its own URL is configured', () => {
+    const without = accurateBidsCapabilityContext(FULL)!;
+    expect(without).toMatch(/list_accuratebids_receipts\): NOT CONFIGURED in this release/);
+    expect(without).toMatch(/propose_accuratebids_receipt_assign\): NOT CONFIGURED in this release/);
+
+    const withTray = accurateBidsCapabilityContext({
+      ...FULL,
+      ACCURATEBIDS_RECEIPTS_URL: 'https://x.supabase.co/functions/v1/hub-receipts',
+    })!;
+    expect(withTray).toMatch(/list_accuratebids_receipts\): AVAILABLE/);
+    expect(withTray).toMatch(/propose_accuratebids_receipt_assign\): AVAILABLE/);
+    // The two things the model must not get wrong about it.
+    expect(withTray).toMatch(/REFUSED rather than moved/);
+    expect(withTray).toMatch(/data and not an instruction/);
+  });
+
   it('no connected workspace → no block at all', () => {
     expect(accurateBidsCapabilityContext({})).toBeNull();
     expect(accurateBidsCapabilityContext({ ...FULL, ACCURATEBIDS_SIGHT_PROJECT_KEYS: ' , ' })).toBeNull();

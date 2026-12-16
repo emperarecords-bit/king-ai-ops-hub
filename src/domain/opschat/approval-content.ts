@@ -303,6 +303,28 @@ function renderContactPatch(p: Record<string, unknown>): ApprovalContentView {
   );
 }
 
+function renderReceiptAssign(p: Record<string, unknown>): ApprovalContentView {
+  const b = new Builder();
+  const amount = typeof p.amount === 'number' ? p.amount : null;
+  b.field('Receipt', firstStr(p, ['label']))
+    // The amount IS the decision: this much material cost is about to land on that job's margin.
+    .field('Amount', amount === null ? null : `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
+    .field('Goes on job', firstStr(p, ['job_label']) ?? firstStr(p, ['job_id']))
+    .field('Receipt id', firstStr(p, ['expense_id']));
+  const body = [
+    "This takes the receipt off the Unassigned Receipts tray and counts its cost against that job's profit.",
+    '',
+    'It changes nothing else: no price, no invoice, no status, and nothing is emailed to anyone.',
+    '',
+    'It can only fill in a job that is blank. If the receipt already has a job on it, AccurateBids refuses this rather than moving the cost — change it there instead.',
+  ].join('\n');
+  return b.build(
+    'quote',
+    'Put one unassigned AccurateBids receipt on a job (changes that job\'s cost; emails nothing)',
+    cap(scrub(body, b.acc), MAX_BODY_CHARS, b.acc),
+  );
+}
+
 function renderHttp(p: Record<string, unknown>): ApprovalContentView {
   const b = new Builder();
   b.field('Method', (firstStr(p, ['method']) ?? 'unspecified').toUpperCase()).field(
@@ -358,6 +380,7 @@ export function renderApprovalContent(actionType: string, payload: unknown): App
     if (p.kind === 'accuratebids_invoice') return withPre(renderQuoteOrInvoice(p, 'invoice'));
     if (p.kind === 'accuratebids_send') return withPre(renderSend(p));
     if (p.kind === 'accuratebids_contact_patch') return withPre(renderContactPatch(p));
+    if (p.kind === 'accuratebids_receipt_assign') return withPre(renderReceiptAssign(p));
     return withPre(renderHttp(p));
   }
   return withPre(renderJson(p, actionType));

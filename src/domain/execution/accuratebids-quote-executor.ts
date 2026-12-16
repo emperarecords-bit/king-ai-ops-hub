@@ -268,6 +268,38 @@ export const accurateBidsContactPatchPayloadSchema = z
 export type AccurateBidsContactPatchPayload = z.infer<typeof accurateBidsContactPatchPayloadSchema>;
 
 /**
+ * Put ONE unassigned receipt on ONE job (hub-receipts' `assign` action).
+ *
+ * A receipt KodiSnap pushed with no matching job sits in AccurateBids' Unassigned Receipts tray
+ * with job_id NULL. This payload is the owner saying, from chat, which job it belongs to.
+ *
+ * It can only ever do NULL -> job: hub-receipts REFUSES an expense that already carries a job,
+ * naming it. Re-pointing material cost changes the margin on two jobs at once, and a chat turn --
+ * where a mistyped job name is one token away from a plausible other job -- is the wrong place
+ * for that. So there is deliberately no "move" variant of this payload.
+ */
+export const accurateBidsReceiptAssignPayloadSchema = z
+  .object({
+    kind: z.literal('accuratebids_receipt_assign'),
+    /** The unassigned job_expenses row, from list_accuratebids_receipts. */
+    expense_id: z.string().uuid(),
+    /** The job to put it on. */
+    job_id: z.string().uuid(),
+    /** Display only (what the owner confirmed) — the endpoint re-reads both rows itself. */
+    label: z.string().max(200).optional(),
+    job_label: z.string().max(200).optional(),
+    /**
+     * Display only, and the reason this is worth confirming at all: the owner is agreeing that
+     * THIS much material cost lands on that job's margin. Never sent to AccurateBids, which reads
+     * the amount off its own row.
+     */
+    amount: z.number().nonnegative().max(1_000_000).optional(),
+  })
+  .strict();
+
+export type AccurateBidsReceiptAssignPayload = z.infer<typeof accurateBidsReceiptAssignPayloadSchema>;
+
+/**
  * What to append to a success message about the company name a document was issued under.
  *
  * `reported` is what AccurateBids read back: `will_bill_as` on a draft quote (nothing is frozen
@@ -301,6 +333,8 @@ export interface AccurateBidsQuoteExecutorDeps {
   readonly invoiceUrl?: string | undefined;
   /** The hub-send edge-function URL. Unset means customer sends are unconfigured and block. */
   readonly sendUrl?: string | undefined;
+  /** The hub-receipts edge-function URL. Unset means receipt assignment is unconfigured and blocks. */
+  readonly receiptsUrl?: string | undefined;
   /** The machine service token AccurateBids minted for the hub. Never a human login. */
   readonly serviceToken: string | undefined;
   /**
@@ -326,6 +360,7 @@ export function accurateBidsDepsFromEnv(
     replyUrl: env.ACCURATEBIDS_REPLY_URL,
     invoiceUrl: env.ACCURATEBIDS_INVOICE_URL,
     sendUrl: env.ACCURATEBIDS_SEND_URL,
+    receiptsUrl: env.ACCURATEBIDS_RECEIPTS_URL,
     serviceToken: resolveServiceToken(projectKey, env).token,
   };
 }
@@ -393,6 +428,12 @@ export class AccurateBidsQuoteExecutor implements Executor {
     // endpoint as drafting, so it is configured (or not) together with it.
     if (kindPeek === 'accuratebids_contact_patch') {
       return this.executeContactPatch(action, result, serviceToken);
+    }
+
+    // One unassigned receipt onto one job — hub-receipts' `assign` action. Its own endpoint and
+    // its own URL secret, so it is configured, and revocable, independently of the money paths.
+    if (kindPeek === 'accuratebids_receipt_assign') {
+      return this.executeReceiptAssign(action, result, serviceToken);
     }
     if (kindPeek === 'accuratebids_reply') {
       const replyParsed = accurateBidsReplyPayloadSchema.safeParse(action.payload);
@@ -781,6 +822,111 @@ export class AccurateBidsQuoteExecutor implements Executor {
       return result(
         'ambiguous',
         `Could not confirm the correction (${detail}). Open that quote in AccurateBids to see the customer's details as they now stand — nothing was emailed either way, and re-sending the same correction is harmless.`,
+        plan,
+        { reconciliation: 'required' },
+      );
+    }
+  }
+
+  /**
+   * Put one unassigned receipt on one job. Writes exactly one column (job_expenses.job_id) through
+   * hub-receipts, which refuses anything that already carries a job.
+   */
+  private async executeReceiptAssign(
+    action: ExecutorAction,
+    result: (
+      outcome: ExecutorResult['outcome'],
+      message: string,
+      preview: Record<string, unknown> | null,
+      opts?: { reconciliation?: ExecutorResult['reconciliation']; retryAllowed?: boolean },
+    ) => ExecutorResult,
+    /** Already resolved for this action's workspace by execute() — never re-read from deps. */
+    serviceToken: string | undefined,
+  ): Promise<ExecutorResult> {
+    const parsed = accurateBidsReceiptAssignPayloadSchema.safeParse(action.payload);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
+      return result('blocked', `accuratebids_receipt_assign payload is not executable: ${issues}`, null);
+    }
+    if (!this.deps.receiptsUrl || !serviceToken) {
+      return result('blocked', 'The AccurateBids receipt tray is not configured on this server.', null);
+    }
+    const p = parsed.data;
+    const where = p.job_label ?? p.job_id;
+    // The audit row records WHICH rows were joined, never the receipt's description — that can
+    // carry a vendor, a card's last four, and whatever was handwritten on the paper. The owner
+    // already saw and hash-pinned all of it in the approval payload.
+    const plan = {
+      kind: p.kind,
+      expenseId: p.expense_id,
+      jobId: p.job_id,
+      jobLabel: p.job_label ?? null,
+      amount: p.amount ?? null,
+      sendsNothing: true,
+    };
+    if (action.mode === 'dry_run') {
+      return result('not_executed', `Dry run only. Would put that receipt on ${where}. Nothing would be emailed.`, {
+        ...plan,
+        wouldExecute: true,
+      });
+    }
+    try {
+      const fetcher = this.deps.fetcher ?? fetch;
+      const res = await fetcher(this.deps.receiptsUrl, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${serviceToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'assign', expense_id: p.expense_id, job_id: p.job_id }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const text = await res.text();
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        // Non-JSON body; the status carries the verdict.
+      }
+      const detail = typeof body.error === 'string' ? body.error : `HTTP ${res.status}`;
+      if (res.ok && body.assigned === true) {
+        // Read back off the row AccurateBids actually wrote, not echoed from the payload, so a
+        // label that drifted since the card was built is reported as it now stands.
+        const job = body.job && typeof body.job === 'object' ? (body.job as Record<string, unknown>) : {};
+        const landed = typeof job.label === 'string' && job.label ? job.label : where;
+        const status = typeof job.status === 'string' && job.status ? job.status : null;
+        const amount = typeof body.amount === 'number' ? body.amount : p.amount ?? null;
+        const money = amount === null ? '' : ` $${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        // A completed or cancelled job still accepts a late receipt, and sometimes should — but
+        // the owner picked it from a chat turn, so say which kind of job it landed on.
+        const note = status && status !== 'scheduled' && status !== 'in_progress' ? ` That job is ${status}.` : '';
+        return result('succeeded', `Put the${money} receipt on ${landed}. It is off the Unassigned Receipts tray.${note} Nothing was emailed.`, {
+          ...plan,
+          landedOn: landed,
+          jobStatus: status,
+        });
+      }
+      if (res.status >= 500) {
+        return result(
+          'ambiguous',
+          `Could not confirm which job that receipt is on (${detail}). Ask for the tray again to see where it stands — re-running the same assignment is harmless, and if it already landed you will be told which job it is on.`,
+          plan,
+          { reconciliation: 'required' },
+        );
+      }
+      if (res.status === 409) {
+        // Already carries a job: either someone assigned it in AccurateBids, or this very action
+        // already succeeded and is being retried. Nothing was written either way, and the message
+        // from hub-receipts names the job — which is exactly the reconciliation answer.
+        return result('blocked', `That receipt was not moved: ${detail}`, plan);
+      }
+      if (res.status === 400 || res.status === 404) {
+        // 404: gone, or another company's row (indistinguishable on purpose).
+        return result('blocked', `That receipt was not assigned: ${detail}`, plan);
+      }
+      return result('failed', `That receipt was not assigned: ${detail}`, plan, { retryAllowed: true });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'unknown error';
+      return result(
+        'ambiguous',
+        `Could not confirm which job that receipt is on (${detail}). Ask for the tray again to see where it stands — re-running the same assignment is harmless, and if it already landed you will be told which job it is on.`,
         plan,
         { reconciliation: 'required' },
       );
