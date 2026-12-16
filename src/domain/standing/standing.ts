@@ -1,13 +1,15 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   CADENCES,
   FLAGSHIP_CATEGORIES,
   MODEL_TIERS,
   type Cadence,
+  type FlagshipCategory,
+  type ModelTier,
   type TenantContext,
 } from '@/types/domain';
-import { PROVIDER_SELECTIONS } from '@/types/provider';
+import { PROVIDER_SELECTIONS, type ProviderSelection } from '@/types/provider';
 import { AppError, NotFoundError, ValidationError } from '@/lib/errors';
 import { log } from '@/lib/log';
 import { type DbTx, getDb } from '@/db/client';
@@ -80,6 +82,13 @@ export interface ScheduleRow {
   title: string;
   input: string;
   objectiveId: string | null;
+  providerSelection: ProviderSelection;
+  reviewEnabled: boolean;
+  modelTier: ModelTier;
+  flagshipCategory: FlagshipCategory | null;
+  /** P1a pinning — the exact employees each tick pins. Null on legacy rows that predate pinning. */
+  assignedPrimaryAgentId: string | null;
+  assignedReviewerAgentId: string | null;
   cadence: Cadence;
   atHour: number;
   weekday: number | null;
@@ -98,6 +107,12 @@ const rowSelection = {
   title: taskSchedules.title,
   input: taskSchedules.input,
   objectiveId: taskSchedules.objectiveId,
+  providerSelection: taskSchedules.providerSelection,
+  reviewEnabled: taskSchedules.reviewEnabled,
+  modelTier: taskSchedules.modelTier,
+  flagshipCategory: taskSchedules.flagshipCategory,
+  assignedPrimaryAgentId: taskSchedules.assignedPrimaryAgentId,
+  assignedReviewerAgentId: taskSchedules.assignedReviewerAgentId,
   cadence: taskSchedules.cadence,
   atHour: taskSchedules.atHour,
   weekday: taskSchedules.weekday,
@@ -139,6 +154,61 @@ export async function listSchedules(
     spentMicros: BigInt(r.spentMicros),
     producedCount: Number(r.producedCount),
   }));
+}
+
+/**
+ * Standing work with NO objective. `task_schedules.objective_id` is nullable and declared
+ * `onDelete: 'set null'`, so deleting an objective ORPHANS its schedules: they keep ticking on the
+ * worker's clock, but every schedule surface is reached through /objectives/<id> and `listSchedules`
+ * filters by objectiveId, so no page in the app ever listed them. An orphan could not be edited,
+ * repointed, or even paused. This is the reader that makes them visible again.
+ */
+export async function listUnassignedSchedules(tx: DbTx, ctx: TenantContext): Promise<ScheduleRow[]> {
+  const rows = await tx
+    .select(rowSelection)
+    .from(taskSchedules)
+    .where(
+      and(
+        eq(taskSchedules.projectId, ctx.projectId),
+        eq(taskSchedules.orgId, ctx.orgId),
+        isNull(taskSchedules.objectiveId),
+      ),
+    )
+    .orderBy(asc(taskSchedules.nextRunAt));
+
+  return rows.map((r) => ({
+    ...r,
+    spentMicros: BigInt(r.spentMicros),
+    producedCount: Number(r.producedCount),
+  }));
+}
+
+/**
+ * Fail closed when a workspace-level standing-work action is aimed at a schedule that DOES belong to an
+ * objective. That surface writes `objectiveId: null`, so without this a crafted form could silently
+ * detach an attached schedule and orphan it — the very bug this feature exists to undo.
+ */
+export async function assertScheduleUnassigned(
+  tx: DbTx,
+  ctx: TenantContext,
+  scheduleId: string,
+): Promise<void> {
+  const rows = await tx
+    .select({ objectiveId: taskSchedules.objectiveId })
+    .from(taskSchedules)
+    .where(
+      and(
+        eq(taskSchedules.id, scheduleId),
+        eq(taskSchedules.projectId, ctx.projectId),
+        eq(taskSchedules.orgId, ctx.orgId),
+      ),
+    )
+    .limit(1);
+  const row = rows[0];
+  if (!row) throw new NotFoundError('Standing work');
+  if (row.objectiveId != null) {
+    throw new AppError('conflict', 'That standing work belongs to an objective — open the objective to change it.');
+  }
 }
 
 /**

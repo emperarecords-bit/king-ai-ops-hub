@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { AppError, toPublicMessage } from '@/lib/errors';
 import { log } from '@/lib/log';
 import { slugifyMetric } from '@/lib/slug';
+import { FLAGSHIP_CATEGORIES } from '@/types/domain';
 import { requireTenant } from '@/domain/auth/guard';
 import { withTenant } from '@/db/tenant';
 import {
@@ -21,7 +22,12 @@ import {
 } from '@/domain/objectives/objectives';
 import { listAssignableEmployees } from '@/domain/agents/agents';
 import { suggestSuccessCriteria } from '@/domain/objectives/suggest';
-import { createSchedule, setScheduleEnabled, updateSchedule } from '@/domain/standing/standing';
+import {
+  assertScheduleUnassigned,
+  createSchedule,
+  setScheduleEnabled,
+  updateSchedule,
+} from '@/domain/standing/standing';
 
 export interface ObjectiveFormState {
   error: string | null;
@@ -236,6 +242,99 @@ export async function toggleSchedule(
     formData,
     (ctx) => withTenant(ctx, (tx) => setScheduleEnabled(tx, ctx, scheduleId, enabled)),
     true,
+  );
+}
+
+/** Reads the shape every standing-work form submits (cadence + timing + routing). */
+function scheduleFields(formData: FormData) {
+  const weekdayRaw = formData.get('weekday');
+  const monthdayRaw = formData.get('monthday');
+  // Parsed, not cast: an unrecognised category becomes null and lets the schema's own
+  // "flagship must declare a category" refinement reject it, rather than reaching the DB enum.
+  const flagship = z.enum(FLAGSHIP_CATEGORIES).safeParse(String(formData.get('flagshipCategory') ?? ''));
+  return {
+    title: String(formData.get('title') ?? ''),
+    input: String(formData.get('input') ?? ''),
+    cadence: String(formData.get('cadence') ?? 'weekly') as 'daily' | 'weekly' | 'monthly',
+    atHour: Number(formData.get('atHour') ?? 6),
+    weekday: weekdayRaw != null && weekdayRaw !== '' ? Number(weekdayRaw) : null,
+    monthday: monthdayRaw != null && monthdayRaw !== '' ? Number(monthdayRaw) : null,
+    // Carried through verbatim: an edit that dropped these would silently demote a flagship schedule
+    // to the standard tier, which is a routing/cost change nobody asked for.
+    modelTier: (String(formData.get('modelTier') ?? 'standard') === 'flagship' ? 'flagship' : 'standard') as
+      | 'standard'
+      | 'flagship',
+    flagshipCategory: flagship.success ? flagship.data : null,
+  };
+}
+
+/**
+ * A standing-work mutation scoped to the WORKSPACE rather than to an objective — the only way to reach a
+ * schedule whose objective is null (see listUnassignedSchedules). Admin is checked after requireTenant and
+ * BEFORE withTenant/the fn, so a denial writes nothing at all; the domain layer re-checks regardless.
+ */
+async function unassignedScheduleMutation(
+  formData: FormData,
+  fn: (ctx: Awaited<ReturnType<typeof requireTenant>>, scheduleId: string) => Promise<void>,
+): Promise<MutationState> {
+  const projectKey = String(formData.get('projectKey') ?? '');
+  const scheduleId = String(formData.get('scheduleId') ?? '');
+  if (!projectKey || !z.string().uuid().safeParse(scheduleId).success) {
+    return { error: 'Invalid request.' };
+  }
+  try {
+    const ctx = await requireTenant(projectKey);
+    if (ctx.projectRole !== 'admin') {
+      return { error: 'Only workspace admins can manage standing work.' };
+    }
+    await fn(ctx, scheduleId);
+  } catch (err) {
+    if (!(err instanceof AppError)) log.error('unassigned schedule mutation failed', { err, scheduleId });
+    return { error: toPublicMessage(err) };
+  }
+  revalidatePath(`/p/${projectKey}/objectives`);
+  return { error: null };
+}
+
+export async function toggleUnassignedSchedule(
+  _prev: MutationState,
+  formData: FormData,
+): Promise<MutationState> {
+  const enabled = String(formData.get('enabled') ?? '') === 'true';
+  return unassignedScheduleMutation(formData, (ctx, scheduleId) =>
+    withTenant(ctx, async (tx) => {
+      await assertScheduleUnassigned(tx, ctx, scheduleId);
+      await setScheduleEnabled(tx, ctx, scheduleId, enabled);
+    }),
+  );
+}
+
+export async function editUnassignedSchedule(
+  _prev: MutationState,
+  formData: FormData,
+): Promise<MutationState> {
+  const assigneeId = String(formData.get('assigneeAgentId') ?? '');
+  if (!z.string().uuid().safeParse(assigneeId).success) {
+    return { error: 'Pick who should perform the standing work.' };
+  }
+  const reviewEnabled = formData.get('reviewEnabled') === 'on';
+  const rawReviewer = formData.get('reviewerAgentId');
+  return unassignedScheduleMutation(formData, (ctx, scheduleId) =>
+    withTenant(ctx, async (tx) => {
+      await assertScheduleUnassigned(tx, ctx, scheduleId);
+      const employees = await listAssignableEmployees(tx, ctx);
+      const assignee = employees.find((e) => e.id === assigneeId);
+      if (!assignee) throw new Error('Assignee is not an active employee here.');
+      await updateSchedule(tx, ctx, scheduleId, {
+        ...scheduleFields(formData),
+        // Stays objective-less: this surface repairs orphans, it does not adopt them into an objective.
+        objectiveId: null,
+        providerSelection: assignee.provider,
+        reviewEnabled,
+        assignedPrimaryAgentId: assigneeId,
+        assignedReviewerAgentId: reviewEnabled && rawReviewer ? String(rawReviewer) : null,
+      });
+    }),
   );
 }
 

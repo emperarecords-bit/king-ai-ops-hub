@@ -2,11 +2,24 @@ import Link from 'next/link';
 import { requireTenant } from '@/domain/auth/guard';
 import { withTenant } from '@/db/tenant';
 import { listObjectives, type ObjectiveProgress } from '@/domain/objectives/objectives';
+import { listUnassignedSchedules } from '@/domain/standing/standing';
+import { listAssignableEmployees, listReviewerEmployees } from '@/domain/agents/agents';
+import { formatMoney } from '@/lib/money';
 import { assessObjective } from '@/domain/objectives/assess';
 import { EmptyState, PageHeader, StatusBadge } from '@/components/ui';
 import { type DataClassification } from '@/types/domain';
 import { exclusionSummary, visibilityFromParam } from '@/domain/classification/classification';
 import { ClassificationChip, NonLiveControls } from '../non-live-controls';
+import {
+  EditUnassignedScheduleForm,
+  PauseUnassignedScheduleButton,
+} from './unassigned-standing-forms';
+
+const CADENCE_LABEL: Record<string, string> = {
+  daily: 'Every day',
+  weekly: 'Every week',
+  monthly: 'Every month',
+};
 
 /**
  * The portfolio of commitments (HUB-PRODUCT.md → Objectives). Priority-led and stable — grouped
@@ -26,7 +39,15 @@ export default async function ObjectivesPage({
   const sp = await searchParams;
   const visibility = visibilityFromParam(sp.includeNonLive);
   const ctx = await requireTenant(projectKey);
-  const all = await withTenant(ctx, (tx) => listObjectives(tx, ctx));
+  const isAdmin = ctx.projectRole === 'admin';
+  // Orphaned standing work is read here, NOT under an objective, because by definition it has none. It
+  // keeps producing on the worker's clock, so leaving it unlisted hid live, spending work from the owner.
+  const { all, unassigned, employees, reviewers } = await withTenant(ctx, async (tx) => ({
+    all: await listObjectives(tx, ctx),
+    unassigned: await listUnassignedSchedules(tx, ctx),
+    employees: await listAssignableEmployees(tx, ctx),
+    reviewers: await listReviewerEmployees(tx, ctx),
+  }));
 
   // HUB-009 — the objective LIST defaults to live-only; the headline verdict is always over LIVE objectives.
   const liveObjectives = all.filter((o) => o.classification === 'live');
@@ -80,6 +101,81 @@ export default async function ObjectivesPage({
       />
 
       <NonLiveControls pathname={`/p/${projectKey}/objectives`} searchParams={sp} includeNonLive={visibility.includeNonLive} excluded={excluded} />
+
+      {unassigned.length > 0 ? (
+        <section className="mb-8 rounded-md border border-[#3a3220] bg-[#1c1a14] p-4">
+          <h2 className="text-xs font-medium uppercase tracking-wide text-[#e5c07b]">
+            Standing work not tied to an objective
+          </h2>
+          <p className="mt-1 text-xs text-[var(--muted)]">
+            This recurring work still runs on schedule, but it belongs to no objective – so nothing
+            measures it, and it is reachable only from here. Pin a reviewer, repoint it, or pause it.
+          </p>
+          <ul className="mt-3 space-y-2">
+            {unassigned.map((s) => (
+              <li key={s.id} className="rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <span className={`font-medium ${s.enabled ? '' : 'text-[var(--muted)] line-through'}`}>
+                      {s.title}
+                    </span>
+                    <span className="ml-2 text-xs text-[var(--muted)]">
+                      {CADENCE_LABEL[s.cadence] ?? s.cadence} ·{' '}
+                      {s.enabled
+                        ? `next ${s.nextRunAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`
+                        : 'paused'}
+                      {s.producedCount > 0
+                        ? ` · ${s.producedCount} produced for ${formatMoney({ usdMicros: s.spentMicros })}`
+                        : ' · never run'}
+                    </span>
+                    {!s.reviewEnabled ? (
+                      <p className="mt-1 text-xs text-[var(--danger)]">
+                        No reviewer – review is required by policy, so every result finalizes as an
+                        UNREVIEWED DRAFT.
+                      </p>
+                    ) : null}
+                  </div>
+                  {isAdmin ? (
+                    <div className="flex items-center gap-2">
+                      <PauseUnassignedScheduleButton
+                        projectKey={projectKey}
+                        scheduleId={s.id}
+                        enabled={s.enabled}
+                      />
+                      <EditUnassignedScheduleForm
+                        projectKey={projectKey}
+                        schedule={{
+                          id: s.id,
+                          title: s.title,
+                          input: s.input,
+                          cadence: s.cadence,
+                          atHour: s.atHour,
+                          weekday: s.weekday,
+                          monthday: s.monthday,
+                          enabled: s.enabled,
+                          reviewEnabled: s.reviewEnabled,
+                          modelTier: s.modelTier,
+                          flagshipCategory: s.flagshipCategory,
+                          assignedPrimaryAgentId: s.assignedPrimaryAgentId,
+                          assignedReviewerAgentId: s.assignedReviewerAgentId,
+                        }}
+                        employees={employees.map((e) => ({
+                          id: e.id,
+                          name: e.departmentName ? `${e.name} (${e.departmentName})` : e.name,
+                        }))}
+                        reviewers={reviewers.map((r) => ({
+                          id: r.id,
+                          name: r.departmentName ? `${r.name} (${r.departmentName})` : r.name,
+                        }))}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       {objectives.length === 0 ? (
         <EmptyState>
