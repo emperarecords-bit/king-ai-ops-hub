@@ -1,8 +1,12 @@
 import { requireTenant } from '@/domain/auth/guard';
+import { withTenant } from '@/db/tenant';
+import { listApiTokens } from '@/domain/mcp/tokens';
+import { MEDIA_PUBLISH_SCOPE } from '@/domain/media/publish-scope';
 import { getObjectStore } from '@/domain/documents/object-store';
 import { listWorkspaceMedia } from '@/domain/media/media';
 import { Card, EmptyState, PageHeader } from '@/components/ui';
 import { MediaUploadForm } from './upload-form';
+import { PublishTokenPanel, type PublishTokenRow } from './publish-tokens';
 
 /**
  * The Screening Room (owner directive 2026-08-17): every cut, still, and track this business
@@ -19,6 +23,21 @@ export default async function ScreeningRoomPage({
   const canUpload = ctx.projectRole === 'admin';
   const store = await getObjectStore();
   const items = await listWorkspaceMedia(store, ctx);
+  const day = (d: Date | null): string | null => (d == null ? null : d.toISOString().slice(0, 10));
+  // Only the credentials that can publish media are listed here; MCP tokens belong to their own surface.
+  const publishTokens: PublishTokenRow[] = canUpload
+    ? (await withTenant(ctx, (tx) => listApiTokens(tx, ctx)))
+        .filter((t) => t.scopes.includes(MEDIA_PUBLISH_SCOPE))
+        .map((t) => ({
+          id: t.id,
+          name: t.name,
+          prefix: t.prefix,
+          lastFour: t.lastFour,
+          createdAt: day(t.createdAt) ?? '',
+          lastUsedAt: day(t.lastUsedAt),
+          revokedAt: day(t.revokedAt),
+        }))
+    : [];
   const mb = (n: number | null): string => (n == null ? '' : `${(n / 1_000_000).toFixed(1)} MB`);
   const src = (name: string): string => `/api/media/${projectKey}/${encodeURIComponent(name)}`;
 
@@ -34,9 +53,14 @@ export default async function ScreeningRoomPage({
       />
 
       {canUpload ? (
-        <Card className="mb-6">
-          <MediaUploadForm projectKey={projectKey} />
-        </Card>
+        <>
+          <Card className="mb-6">
+            <MediaUploadForm projectKey={projectKey} />
+          </Card>
+          <Card className="mb-6">
+            <PublishTokenPanel projectKey={projectKey} tokens={publishTokens} />
+          </Card>
+        </>
       ) : null}
 
       {items.length === 0 ? (
