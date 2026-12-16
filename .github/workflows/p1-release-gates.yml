@@ -96,7 +96,13 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        # Docker Hub meters anonymous pulls per IP, and that quota is shared across the whole
+        # GitHub runner pool: a plain `postgres:16` dies at "Initialize containers" with HTTP 429
+        # before a single test runs. AWS mirrors the Docker official images as a separate replica
+        # with its own limits, and serves the identical index digest. Digest-pinned like every
+        # action in this file, so these gates adjudicate migration identity against a fixed engine.
+        # Bump deliberately: re-verify the new digest against Docker Hub `postgres:16` first.
+        image: public.ecr.aws/docker/library/postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811 # postgres:16 == 16.16-trixie
         env:
           POSTGRES_USER: king
           POSTGRES_PASSWORD: king
@@ -169,7 +175,13 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        # Docker Hub meters anonymous pulls per IP, and that quota is shared across the whole
+        # GitHub runner pool: a plain `postgres:16` dies at "Initialize containers" with HTTP 429
+        # before a single test runs. AWS mirrors the Docker official images as a separate replica
+        # with its own limits, and serves the identical index digest. Digest-pinned like every
+        # action in this file, so these gates adjudicate migration identity against a fixed engine.
+        # Bump deliberately: re-verify the new digest against Docker Hub `postgres:16` first.
+        image: public.ecr.aws/docker/library/postgres@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811 # postgres:16 == 16.16-trixie
         env:
           POSTGRES_USER: king
           POSTGRES_PASSWORD: king
