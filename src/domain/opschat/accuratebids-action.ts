@@ -14,6 +14,7 @@ import {
   accurateBidsContactPatchPayloadSchema,
   accurateBidsInvoicePayloadSchema,
   accurateBidsQuotePayloadSchema,
+  accurateBidsReceiptAssignPayloadSchema,
   accurateBidsSendPayloadSchema,
 } from '@/domain/execution/accuratebids-quote-executor';
 import { sightDepsFromEnv, sightEnabledKeys, type AccurateBidsSightDeps } from '@/domain/integrations/accuratebids-sight';
@@ -41,9 +42,10 @@ export type AccurateBidsOpsChatPayload =
   | z.infer<typeof accurateBidsQuotePayloadSchema>
   | z.infer<typeof accurateBidsInvoicePayloadSchema>
   | z.infer<typeof accurateBidsSendPayloadSchema>
-  | z.infer<typeof accurateBidsContactPatchPayloadSchema>;
+  | z.infer<typeof accurateBidsContactPatchPayloadSchema>
+  | z.infer<typeof accurateBidsReceiptAssignPayloadSchema>;
 
-/** Parse a stored/proposed payload into exactly one of the four executable AccurateBids kinds. */
+/** Parse a stored/proposed payload into exactly one of the executable AccurateBids kinds. */
 export function parseAccurateBidsOpsChatPayload(input: unknown): AccurateBidsOpsChatPayload {
   const kind = input && typeof input === 'object' ? (input as Record<string, unknown>).kind : undefined;
   const schema =
@@ -55,8 +57,10 @@ export function parseAccurateBidsOpsChatPayload(input: unknown): AccurateBidsOps
           ? accurateBidsSendPayloadSchema
           : kind === 'accuratebids_contact_patch'
             ? accurateBidsContactPatchPayloadSchema
-            : null;
-  if (!schema) throw new AppError('validation', 'Not an AccurateBids quote, invoice, send, or contact correction.');
+            : kind === 'accuratebids_receipt_assign'
+              ? accurateBidsReceiptAssignPayloadSchema
+              : null;
+  if (!schema) throw new AppError('validation', 'Not an AccurateBids quote, invoice, send, contact correction, or receipt assignment.');
   const r = schema.safeParse(input);
   if (!r.success) {
     throw new AppError('validation', `Invalid AccurateBids ${String(kind).replace('accuratebids_', '')}: ${r.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`);
@@ -96,6 +100,12 @@ export function summarizeAccurateBidsPayload(p: AccurateBidsOpsChatPayload): str
       p.customer_phone ? `phone to ${p.customer_phone}` : null,
     ].filter((x): x is string => x !== null);
     return `Set the customer's ${parts.join(' and ')} on draft quote ${p.label ?? p.quote_id}, replacing whatever is on file (nothing is emailed to the customer).`;
+  }
+  if (p.kind === 'accuratebids_receipt_assign') {
+    // The amount is the point: the owner is agreeing that this much material cost lands on that
+    // job's margin. Nothing is emailed and no other field is touched.
+    const amount = p.amount === undefined ? '' : ` ${money(p.amount)}`;
+    return `Put the${amount} receipt${p.label ? ` (${p.label})` : ''} on job ${p.job_label ?? p.job_id} in AccurateBids (nothing is emailed; no other field changes).`;
   }
   const what = p.send === 'quote' ? 'quote' : p.send === 'invoice_reminder' ? 'payment reminder for invoice' : 'invoice';
   if (p.customer_email) {
@@ -298,6 +308,23 @@ export interface AccurateBidsLookupDeps {
   readonly fetcher?: typeof fetch;
 }
 
+/** hub-receipts: the Unassigned Receipts tray. Separate URL so it is revocable on its own. */
+export interface AccurateBidsReceiptsDeps {
+  readonly receiptsUrl: string | undefined;
+  readonly serviceToken: string | undefined;
+  readonly fetcher?: typeof fetch;
+}
+
+export function receiptsDepsFromEnv(
+  projectKey?: string,
+  env: Record<string, string | undefined> = process.env,
+): AccurateBidsReceiptsDeps {
+  return {
+    receiptsUrl: env.ACCURATEBIDS_RECEIPTS_URL,
+    serviceToken: resolveServiceToken(projectKey, env).token,
+  };
+}
+
 export function lookupDepsFromEnv(
   projectKey?: string,
   env: Record<string, string | undefined> = process.env,
@@ -312,11 +339,20 @@ async function postLookup(
   deps: AccurateBidsLookupDeps,
   body: Record<string, unknown>,
 ): Promise<Record<string, unknown> | null> {
-  if (!deps.lookupUrl || !deps.serviceToken) return null;
+  return postTo(deps.lookupUrl, deps.serviceToken, deps.fetcher, body);
+}
+
+async function postTo(
+  url: string | undefined,
+  serviceToken: string | undefined,
+  fetcher: typeof fetch | undefined,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown> | null> {
+  if (!url || !serviceToken) return null;
   try {
-    const res = await (deps.fetcher ?? fetch)(deps.lookupUrl, {
+    const res = await (fetcher ?? fetch)(url, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${deps.serviceToken}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${serviceToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(10_000),
     });
@@ -411,5 +447,65 @@ export async function fetchAccurateBidsContact(
     customerName: str(c.customer_name),
     customerEmail: str(c.customer_email),
     customerPhone: str(c.customer_phone),
+  };
+}
+
+// ── The Unassigned Receipts tray ──────────────────────────────────────────────────────────────
+
+export interface AccurateBidsReceipt {
+  readonly id: string;
+  readonly vendor: string | null;
+  readonly amount: number;
+  readonly expense_date: string | null;
+  /** Carries the note written on the receipt, when KodiSnap read one off it. */
+  readonly description: string;
+  readonly category: string;
+  readonly source: string;
+  readonly has_receipt_image: boolean;
+}
+
+export interface AccurateBidsReceiptTray {
+  readonly receipts: ReadonlyArray<AccurateBidsReceipt>;
+  readonly count: number;
+  readonly total_amount: number;
+  /** The endpoint returned a full page, so there may be more than this. */
+  readonly truncated: boolean;
+}
+
+/**
+ * Receipts that reached AccurateBids with no job — the tray, as the Jobs page shows it.
+ *
+ * Returns null when hub-receipts is unconfigured or unreachable, and `{ error }` when it refused,
+ * so the caller can say WHY rather than "unavailable". Dismissed receipts (marked shop overhead
+ * there) are excluded by the endpoint: they are settled, not waiting.
+ */
+export async function fetchAccurateBidsReceipts(
+  projectKey: string,
+  opts: { limit?: number } = {},
+  deps: AccurateBidsReceiptsDeps = receiptsDepsFromEnv(projectKey),
+): Promise<AccurateBidsReceiptTray | { error: string } | null> {
+  const body = await postTo(deps.receiptsUrl, deps.serviceToken, deps.fetcher, {
+    action: 'list',
+    ...(opts.limit != null ? { limit: opts.limit } : {}),
+  });
+  if (!body) return null;
+  if (typeof body.error === 'string') return { error: body.error };
+  const rows = Array.isArray(body.receipts) ? body.receipts : [];
+  return {
+    receipts: rows
+      .filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === 'object')
+      .map((r) => ({
+        id: String(r.id ?? ''),
+        vendor: typeof r.vendor === 'string' ? r.vendor : null,
+        amount: typeof r.amount === 'number' ? r.amount : 0,
+        expense_date: typeof r.expense_date === 'string' ? r.expense_date : null,
+        description: typeof r.description === 'string' ? r.description : '',
+        category: typeof r.category === 'string' ? r.category : 'other',
+        source: typeof r.source === 'string' ? r.source : 'manual',
+        has_receipt_image: r.has_receipt_image === true,
+      })),
+    count: typeof body.count === 'number' ? body.count : rows.length,
+    total_amount: typeof body.total_amount === 'number' ? body.total_amount : 0,
+    truncated: body.truncated === true,
   };
 }

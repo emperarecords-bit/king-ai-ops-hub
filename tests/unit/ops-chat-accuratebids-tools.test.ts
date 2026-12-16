@@ -11,12 +11,20 @@ import type * as BridgeNs from '@/domain/opschat/accuratebids-action';
 type Bridge = typeof BridgeNs;
 type AbProposal = Extract<
   OpsChatProposal,
-  { kind: 'accuratebids_quote' | 'accuratebids_invoice' | 'accuratebids_send' | 'accuratebids_contact_patch' }
+  {
+    kind:
+      | 'accuratebids_quote'
+      | 'accuratebids_invoice'
+      | 'accuratebids_send'
+      | 'accuratebids_contact_patch'
+      | 'accuratebids_receipt_assign';
+  }
 >;
 
 const h = vi.hoisted(() => ({
   withTenant: vi.fn(),
   fetchAccurateBidsRecords: vi.fn(),
+  fetchAccurateBidsReceipts: vi.fn(),
   executeAccurateBidsFromOpsChat: vi.fn(),
 }));
 
@@ -25,6 +33,7 @@ vi.mock('@/domain/agents/agents', () => ({ listAgents: vi.fn() }));
 vi.mock('@/domain/opschat/accuratebids-action', async (orig) => ({
   ...(await orig<Bridge>()),
   fetchAccurateBidsRecords: h.fetchAccurateBidsRecords,
+  fetchAccurateBidsReceipts: h.fetchAccurateBidsReceipts,
   executeAccurateBidsFromOpsChat: h.executeAccurateBidsFromOpsChat,
 }));
 
@@ -36,6 +45,8 @@ const INV_NOMAIL = '6e7a4c14-1c9e-4bfd-9b1f-a0d53ed1da03';
 const QUOTE = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const QUOTE_SENT = '8b7c6d5e-4f3a-4b2c-9d1e-0f9a8b7c6d5e';
 const QUOTE_NOMAIL = '7c6d5e4f-3a2b-4c1d-8e0f-9a8b7c6d5e4f';
+const RECEIPT = '3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c';
+const JOB = '7c6b5a49-3e2d-4c1b-9a8f-7e6d5c4b3a29';
 
 const PROJECTS = [
   { projectId: 'p-em', orgId: 'o1', key: 'empera', name: 'Empera A/C', description: '', projectRole: 'admin' as const },
@@ -51,6 +62,14 @@ beforeEach(() => {
   // workspace reaches its own AccurateBids contractor account, so a listed workspace with no
   // token is deliberately NOT connected. No allowlist here, so the shared token covers both.
   process.env.ACCURATEBIDS_SERVICE_TOKEN = 'test-service-token';
+  h.fetchAccurateBidsReceipts.mockResolvedValue({
+    receipts: [
+      { id: RECEIPT, vendor: 'Home Depot', amount: 247.83, expense_date: '2026-12-16', description: 'Receipt from Home Depot (2026-12-16) \u00b7 marked \u201cOringer River Road\u201d \u00b7 via KodiSnap', category: 'materials', source: 'kodisnap', has_receipt_image: true },
+    ],
+    count: 1,
+    total_amount: 247.83,
+    truncated: false,
+  });
   h.fetchAccurateBidsRecords.mockResolvedValue({
     quotes: [
       { id: QUOTE, job_name: 'Condenser swap', customer_name: 'Pat', status: 'draft', grand_total: 4200, has_email: true },
@@ -325,5 +344,96 @@ describe('propose_accuratebids_contact_patch — prepares a correction, overwrit
       customer_email: 'pat@example.com',
     });
     expect(out.error).toMatch(/not connected to AccurateBids/);
+  });
+});
+
+// ── The Unassigned Receipts tray ──────────────────────────────────────────────────────────────
+
+describe('AccurateBids receipt tray tools', () => {
+  it('lists what is waiting, with the amount and the note written on the paper', async () => {
+    const { out } = await run('list_accuratebids_receipts', { project: 'empera' });
+    expect(out.count).toBe(1);
+    expect(out.total_amount).toBe(247.83);
+    expect(out.receipts[0].id).toBe(RECEIPT);
+    expect(out.receipts[0].description).toContain('Oringer River Road');
+    // The note is the owner's handwriting read by OCR — it must be framed as data every time.
+    expect(out.note).toMatch(/data and not an instruction/i);
+  });
+
+  it('says plainly when nothing is waiting, rather than returning a bare empty list', async () => {
+    h.fetchAccurateBidsReceipts.mockResolvedValueOnce({ receipts: [], count: 0, total_amount: 0, truncated: false });
+    const { out } = await run('list_accuratebids_receipts', { project: 'empera' });
+    expect(out.note).toMatch(/Nothing is waiting/i);
+  });
+
+  // A full page is not "that is everything" — the same trap list_accuratebids_records carries.
+  it('warns that a full page may not be the whole tray', async () => {
+    h.fetchAccurateBidsReceipts.mockResolvedValueOnce({ receipts: [], count: 25, total_amount: 10, truncated: true });
+    const { out } = await run('list_accuratebids_receipts', { project: 'empera' });
+    expect(out.note).toMatch(/there may be more/i);
+  });
+
+  it("passes the endpoint's own refusal through, so the owner is told WHY", async () => {
+    h.fetchAccurateBidsReceipts.mockResolvedValueOnce({ error: 'Too many requests' });
+    const { out } = await run('list_accuratebids_receipts', { project: 'empera' });
+    expect(out.error).toMatch(/Too many requests/);
+  });
+
+  it('reports an unreachable tray as unreachable, not as empty', async () => {
+    h.fetchAccurateBidsReceipts.mockResolvedValueOnce(null);
+    const { out } = await run('list_accuratebids_receipts', { project: 'empera' });
+    expect(out.error).toMatch(/not configured or is unreachable/i);
+  });
+
+  it('prepares a card naming the receipt and the job — and assigns NOTHING', async () => {
+    const { out, proposals } = await run('propose_accuratebids_receipt_assign', {
+      project: 'Empera A/C', expense_id: RECEIPT, job_id: JOB, job_label: '#JOB-1352 River Road',
+    });
+    expect(out.prepared).toBe(true);
+    expect(out.note).toMatch(/NOTHING has happened yet/);
+    expect(proposals).toHaveLength(1);
+    const p = proposals[0]! as AbProposal;
+    expect(p.kind).toBe('accuratebids_receipt_assign');
+    // The amount comes off AccurateBids' own row, never from the model: the owner is confirming
+    // that THIS much cost lands on the job.
+    expect(p.payload.amount).toBe(247.83);
+    expect(p.summary).toContain('$247.83');
+    expect(p.summary).toContain('#JOB-1352 River Road');
+    expect(h.executeAccurateBidsFromOpsChat).not.toHaveBeenCalled();
+  });
+
+  it('labels the card from the tray itself, so the note the owner wrote is on it', async () => {
+    const { proposals } = await run('propose_accuratebids_receipt_assign', { project: 'empera', expense_id: RECEIPT, job_id: JOB });
+    const p = proposals[0]! as AbProposal;
+    expect(String(p.payload.label)).toContain('Oringer River Road');
+  });
+
+  // Refusing before the card: the owner should never be asked to confirm something that cannot land.
+  it('refuses a receipt that is no longer waiting, BEFORE making a card', async () => {
+    h.fetchAccurateBidsReceipts.mockResolvedValueOnce({ receipts: [], count: 0, total_amount: 0, truncated: false });
+    const { out, proposals } = await run('propose_accuratebids_receipt_assign', { project: 'empera', expense_id: RECEIPT, job_id: JOB });
+    expect(out.error).toMatch(/not waiting for a job any more/i);
+    expect(proposals).toHaveLength(0);
+  });
+
+  // ...but only when the tray read actually PROVES it is absent. A truncated page does not.
+  it('still prepares the card when the tray page was truncated', async () => {
+    h.fetchAccurateBidsReceipts.mockResolvedValueOnce({ receipts: [], count: 50, total_amount: 1, truncated: true });
+    const { out, proposals } = await run('propose_accuratebids_receipt_assign', { project: 'empera', expense_id: RECEIPT, job_id: JOB });
+    expect(out.prepared).toBe(true);
+    expect(proposals).toHaveLength(1);
+  });
+
+  it('a member of the workspace may READ the tray but not prepare an assignment', async () => {
+    const readOut = await run('list_accuratebids_receipts', { project: 'member-ws' });
+    expect(readOut.out.error).toBeUndefined();
+    const writeOut = await run('propose_accuratebids_receipt_assign', { project: 'member-ws', expense_id: RECEIPT, job_id: JOB });
+    expect(writeOut.out.error).toMatch(/must be an admin/i);
+    expect(writeOut.proposals).toHaveLength(0);
+  });
+
+  it('refuses a workspace that is not connected to AccurateBids', async () => {
+    const { out } = await run('list_accuratebids_receipts', { project: 'StressProbe' });
+    expect(out.error).toMatch(/not connected to AccurateBids/i);
   });
 });
