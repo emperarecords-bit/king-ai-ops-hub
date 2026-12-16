@@ -108,7 +108,7 @@ export default async function ObjectivesPage({
             Standing work not tied to an objective
           </h2>
           <p className="mt-1 text-xs text-[var(--muted)]">
-            This recurring work still runs on schedule, but it belongs to no objective {NDASH} so nothing
+            This recurring work still runs on schedule, but it belongs to no objective – so nothing
             measures it, and it is reachable only from here. Pin a reviewer, repoint it, or pause it.
           </p>
           <ul className="mt-3 space-y-2">
@@ -130,7 +130,7 @@ export default async function ObjectivesPage({
                     </span>
                     {!s.reviewEnabled ? (
                       <p className="mt-1 text-xs text-[var(--danger)]">
-                        No reviewer {NDASH} review is required by policy, so every result finalizes as an
+                        No reviewer – review is required by policy, so every result finalizes as an
                         UNREVIEWED DRAFT.
                       </p>
                     ) : null}
