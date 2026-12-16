@@ -95,6 +95,14 @@ export default async function MorningBriefingPage({
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {/* Ops Chat is the chat-first front door (`/` redirects here), so the briefing has
+              to lead back to it. */}
+          <Link
+            href="/ops"
+            className="rounded-md border border-[var(--border)] px-4 py-2 text-sm font-semibold text-[var(--muted)] hover:opacity-80"
+          >
+            Ops Chat
+          </Link>
           {/* Owner Inbox (EV-011): the whole day as one stack of things to okay. */}
           <Link
             href="/inbox"
