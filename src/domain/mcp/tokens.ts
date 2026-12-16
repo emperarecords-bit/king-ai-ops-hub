@@ -7,6 +7,15 @@ import { apiTokens } from '@/db/schema';
 import { writeAudit } from '@/domain/audit/audit';
 import { generateTokenSecret } from './token-secret';
 import { MCP_TOOL_NAMES, type McpToolName } from './tool-names';
+import { MEDIA_PUBLISH_SCOPE } from '@/domain/media/publish-scope';
+
+/**
+ * What a token may be granted. MCP tool names, plus the Screening Room publish scope — which is NOT a tool:
+ * `authenticateMcp` filters through `isMcpToolName`, so holding it grants nothing over the MCP transport.
+ */
+export type TokenScope = McpToolName | typeof MEDIA_PUBLISH_SCOPE;
+
+export const GRANTABLE_SCOPES = [...MCP_TOOL_NAMES, MEDIA_PUBLISH_SCOPE] as const;
 
 /**
  * MCP API-token lifecycle (Phase 5). Mint / list / revoke run under the caller's `withTenant`, so RLS confines
@@ -17,8 +26,8 @@ import { MCP_TOOL_NAMES, type McpToolName } from './tool-names';
 const mintSchema = z.object({
   name: z.string().trim().min(1, 'Token name is required').max(120),
   scopes: z
-    .array(z.enum(MCP_TOOL_NAMES))
-    .min(1, 'A token must grant at least one tool')
+    .array(z.enum(GRANTABLE_SCOPES))
+    .min(1, 'A token must grant at least one scope')
     .transform((s) => Array.from(new Set(s))),
   expiresAt: z.date().nullable().default(null),
 });
@@ -31,7 +40,7 @@ export interface MintedApiToken {
   readonly secret: string;
   readonly prefix: string;
   readonly lastFour: string;
-  readonly scopes: McpToolName[];
+  readonly scopes: TokenScope[];
 }
 
 export interface ApiTokenSummary {
@@ -39,7 +48,7 @@ export interface ApiTokenSummary {
   readonly name: string;
   readonly prefix: string;
   readonly lastFour: string;
-  readonly scopes: McpToolName[];
+  readonly scopes: TokenScope[];
   readonly createdBy: string;
   readonly createdAt: Date;
   readonly lastUsedAt: Date | null;
@@ -128,5 +137,5 @@ export async function listApiTokens(tx: DbTx, ctx: TenantContext): Promise<ApiTo
     .from(apiTokens)
     .where(eq(apiTokens.projectId, ctx.projectId))
     .orderBy(desc(apiTokens.createdAt));
-  return rows.map((r) => ({ ...r, scopes: (r.scopes ?? []) as McpToolName[] }));
+  return rows.map((r) => ({ ...r, scopes: (r.scopes ?? []) as TokenScope[] }));
 }
