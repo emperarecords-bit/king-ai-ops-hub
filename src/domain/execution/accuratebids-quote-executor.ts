@@ -300,6 +300,61 @@ export const accurateBidsReceiptAssignPayloadSchema = z
 export type AccurateBidsReceiptAssignPayload = z.infer<typeof accurateBidsReceiptAssignPayloadSchema>;
 
 /**
+ * Record a payment the owner ALREADY TOOK, against one of his invoices (hub-payment `record`).
+ *
+ * ⚠⚠ This takes NO money. It writes down money that already arrived — cash, a cheque, Zelle, a card
+ * on the owner's own terminal. Nothing here reaches Stripe or charges a customer; the
+ * customer-facing path is the pay link in a sent invoice and is untouched.
+ *
+ * The owner is confirming two things at once: that this much money came in, and that it belongs to
+ * THIS invoice. Both change what the business thinks it is owed, which is why it is a card.
+ */
+export const accurateBidsPaymentPayloadSchema = z
+  .object({
+    kind: z.literal('accuratebids_payment'),
+    /** The invoice the money is for, from list_accuratebids_records. */
+    invoice_id: z.string().uuid(),
+    /** What arrived. Cents only; AccurateBids refuses zero and negatives itself. */
+    amount: z.number().positive().max(1_000_000),
+    /** One of the eight the Invoices page offers — free text would fragment payment_method. */
+    method: z.enum(['Cash', 'Check', 'Credit Card', 'Zelle', 'Venmo', 'CashApp', 'Bank Transfer', 'Other']),
+    /** When it arrived, YYYY-MM-DD. Omitted means today, decided by AccurateBids, not here. */
+    paid_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    /** Goes onto the ledger row. The owner's own words. */
+    note: z.string().max(500).optional(),
+    /** Display only (what the owner confirmed) — the endpoint re-reads the invoice itself. */
+    label: z.string().max(200).optional(),
+    /**
+     * Display only: what was outstanding when the card was built, so the owner can see a payment
+     * that overshoots. Never sent to AccurateBids, which reads the balance off its own row.
+     */
+    balance_before: z.number().nonnegative().max(100_000_000).optional(),
+  })
+  .strict();
+
+export type AccurateBidsPaymentPayload = z.infer<typeof accurateBidsPaymentPayloadSchema>;
+
+/**
+ * ⚠⚠ The de-duplication key hub-payment is given, derived from the APPROVAL.
+ *
+ * One approval is one payment. Keying on the approval id means a retried execution — the 5xx path
+ * below invites one — is refused by the database and reported as already-recorded, instead of
+ * adding the amount to the invoice a second time. It also lands in `invoice_payments.external_ref`
+ * as `hub-pay:<approvalId>`, so a payment in AccurateBids can be traced back to the exact card the
+ * owner clicked.
+ *
+ * Not `action.idempotencyKey`: that is `approval-execute:<id>`, and the colon is outside the narrow
+ * alphabet hub-payment accepts (the value becomes part of a UNIQUE index). Anything unexpected in
+ * the id is stripped, and a result too short to be meaningful is rejected by the caller rather than
+ * silently weakened.
+ */
+export function paymentIdempotencyKey(approvalId: string): string | null {
+  const cleaned = approvalId.replace(/[^A-Za-z0-9_-]/g, '');
+  if (cleaned.length < 8) return null;
+  return cleaned.slice(0, 64);
+}
+
+/**
  * What to append to a success message about the company name a document was issued under.
  *
  * `reported` is what AccurateBids read back: `will_bill_as` on a draft quote (nothing is frozen
@@ -335,6 +390,8 @@ export interface AccurateBidsQuoteExecutorDeps {
   readonly sendUrl?: string | undefined;
   /** The hub-receipts edge-function URL. Unset means receipt assignment is unconfigured and blocks. */
   readonly receiptsUrl?: string | undefined;
+  /** The hub-payment edge-function URL. Unset means recording payments is unconfigured and blocks. */
+  readonly paymentUrl?: string | undefined;
   /** The machine service token AccurateBids minted for the hub. Never a human login. */
   readonly serviceToken: string | undefined;
   /**
@@ -361,6 +418,7 @@ export function accurateBidsDepsFromEnv(
     invoiceUrl: env.ACCURATEBIDS_INVOICE_URL,
     sendUrl: env.ACCURATEBIDS_SEND_URL,
     receiptsUrl: env.ACCURATEBIDS_RECEIPTS_URL,
+    paymentUrl: env.ACCURATEBIDS_PAYMENT_URL,
     serviceToken: resolveServiceToken(projectKey, env).token,
   };
 }
@@ -434,6 +492,13 @@ export class AccurateBidsQuoteExecutor implements Executor {
     // its own URL secret, so it is configured, and revocable, independently of the money paths.
     if (kindPeek === 'accuratebids_receipt_assign') {
       return this.executeReceiptAssign(action, result, serviceToken);
+    }
+
+    // A payment the owner already took, onto one of his invoices — hub-payment's `record` action.
+    // Its own endpoint and its own URL secret, so it is configured, and revocable, independently of
+    // quoting and sending.
+    if (kindPeek === 'accuratebids_payment') {
+      return this.executePayment(action, result, serviceToken);
     }
     if (kindPeek === 'accuratebids_reply') {
       const replyParsed = accurateBidsReplyPayloadSchema.safeParse(action.payload);
@@ -927,6 +992,147 @@ export class AccurateBidsQuoteExecutor implements Executor {
       return result(
         'ambiguous',
         `Could not confirm which job that receipt is on (${detail}). Ask for the tray again to see where it stands — re-running the same assignment is harmless, and if it already landed you will be told which job it is on.`,
+        plan,
+        { reconciliation: 'required' },
+      );
+    }
+  }
+
+  /**
+   * Record a payment the owner already took (hub-payment `record`).
+   *
+   * ⚠⚠ The retry story is the whole reason this is safe, and it is the opposite of every other
+   * action here. A re-sent quote is a duplicate quote; a re-sent payment would be DOUBLE THE MONEY
+   * on the invoice. So the idempotency key goes with the request: AccurateBids refuses a repeat at
+   * the unique index and answers `recorded: false, reason: "duplicate"`, which this reports as a
+   * success — because the money genuinely is on the ledger. That is what lets the timeout and 5xx
+   * paths below say, truthfully, that trying again is harmless.
+   */
+  private async executePayment(
+    action: ExecutorAction,
+    result: (
+      outcome: ExecutorResult['outcome'],
+      message: string,
+      preview: Record<string, unknown> | null,
+      opts?: { reconciliation?: ExecutorResult['reconciliation']; retryAllowed?: boolean },
+    ) => ExecutorResult,
+    /** Already resolved for this action's workspace by execute() — never re-read from deps. */
+    serviceToken: string | undefined,
+  ): Promise<ExecutorResult> {
+    const parsed = accurateBidsPaymentPayloadSchema.safeParse(action.payload);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ');
+      return result('blocked', `accuratebids_payment payload is not executable: ${issues}`, null);
+    }
+    if (!this.deps.paymentUrl || !serviceToken) {
+      return result('blocked', 'Recording AccurateBids payments is not configured on this server.', null);
+    }
+    const p = parsed.data;
+    const key = paymentIdempotencyKey(action.approvalId);
+    if (!key) {
+      // Without a stable key a retry would record the money twice. Refusing to write at all is the
+      // only safe answer; it has never happened, because approval ids are uuids.
+      return result('blocked', 'This payment has no stable approval id to de-duplicate on, so it was not recorded.', null);
+    }
+    const money = (v: number) => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    const where = p.label ?? p.invoice_id;
+    // The audit row records WHICH invoice and HOW MUCH, never the note — the owner already saw and
+    // hash-pinned that in the approval payload.
+    const plan = {
+      kind: p.kind,
+      invoiceId: p.invoice_id,
+      amount: p.amount,
+      method: p.method,
+      paidDate: p.paid_date ?? null,
+      externalRef: `hub-pay:${key}`,
+      takesNoMoney: true,
+      sendsNothing: true,
+    };
+    if (action.mode === 'dry_run') {
+      return result('not_executed', `Dry run only. Would record ${money(p.amount)} (${p.method}) against ${where}. Nothing would be emailed.`, {
+        ...plan,
+        wouldExecute: true,
+      });
+    }
+    try {
+      const fetcher = this.deps.fetcher ?? fetch;
+      const res = await fetcher(this.deps.paymentUrl, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${serviceToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'record',
+          invoice_id: p.invoice_id,
+          amount: p.amount,
+          method: p.method,
+          idempotency_key: key,
+          ...(p.paid_date ? { paid_date: p.paid_date } : {}),
+          ...(p.note ? { note: p.note } : {}),
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const text = await res.text();
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        // Non-JSON body; the status carries the verdict.
+      }
+      const detail = typeof body.error === 'string' ? body.error : `HTTP ${res.status}`;
+      if (res.ok && body.success === true) {
+        // Read the state back off what AccurateBids actually wrote, never echoed from the payload.
+        const status = typeof body.status === 'string' ? body.status : null;
+        const paid = typeof body.paid_amount === 'number' ? body.paid_amount : null;
+        const due = typeof body.balance_due === 'number' ? body.balance_due : null;
+        const credits = typeof body.credits_total === 'number' && body.credits_total > 0 ? body.credits_total : null;
+        const after = [
+          paid === null ? null : `${money(paid)} paid in total`,
+          due === null ? null : `${money(due)} left`,
+          status === null ? null : `now ${status}`,
+        ].filter((x): x is string => x !== null).join(', ');
+        // ⚠ hub-payment computes balance_due as (total - paid) and does NOT net off credit notes,
+        // so on a credited invoice the figure above is high by the credited amount. Say so rather
+        // than quietly correcting a number AccurateBids reported.
+        const creditNote = credits === null ? '' : ` That invoice also carries ${money(credits)} in credits, which the remaining figure does not deduct.`;
+        const over = body.exceeds_balance === true ? ' That is MORE than was outstanding — check it was not a typed extra zero.' : '';
+        if (body.recorded === false) {
+          // The unique index refused a repeat. The money is on the ledger, so this is a success;
+          // reporting it as an error would invite the owner to record it a second time by hand.
+          return result('succeeded', `That payment was already recorded against ${where} — nothing was added a second time${after ? ` (${after})` : ''}.${creditNote}`, {
+            ...plan,
+            duplicate: true,
+            invoiceStatus: status,
+          });
+        }
+        return result('succeeded', `Recorded ${money(p.amount)} (${p.method}) against ${where}${after ? ` — ${after}` : ''}.${creditNote}${over} Nothing was emailed.`, {
+          ...plan,
+          duplicate: false,
+          invoiceStatus: status,
+        });
+      }
+      if (res.status >= 500) {
+        // Safe to retry BECAUSE of the key: a second attempt either records it or is told it is
+        // already there. This is the one money action where that is true.
+        return result(
+          'ambiguous',
+          `Could not confirm whether that payment reached AccurateBids (${detail}). Confirming the same card again is harmless — it carries a de-duplication key, so if it already landed you will be told so rather than paying it twice.`,
+          plan,
+          { reconciliation: 'required' },
+        );
+      }
+      if (res.status === 409) {
+        // A void or draft invoice. Nothing was written.
+        return result('blocked', `That payment was not recorded: ${detail}`, plan);
+      }
+      if (res.status === 400 || res.status === 404) {
+        // 404: gone, or another company's invoice (indistinguishable on purpose).
+        return result('blocked', `That payment was not recorded: ${detail}`, plan);
+      }
+      return result('failed', `That payment was not recorded: ${detail}`, plan, { retryAllowed: true });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'unknown error';
+      return result(
+        'ambiguous',
+        `Could not confirm whether that payment reached AccurateBids (${detail}). Confirming the same card again is harmless — it carries a de-duplication key, so if it already landed you will be told so rather than paying it twice.`,
         plan,
         { reconciliation: 'required' },
       );

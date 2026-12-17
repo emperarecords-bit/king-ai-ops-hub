@@ -325,6 +325,36 @@ function renderReceiptAssign(p: Record<string, unknown>): ApprovalContentView {
   );
 }
 
+function renderPayment(p: Record<string, unknown>): ApprovalContentView {
+  const b = new Builder();
+  const money = (v: number) => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const amount = typeof p.amount === 'number' ? p.amount : null;
+  const before = typeof p.balance_before === 'number' ? p.balance_before : null;
+  // The amount and the invoice ARE the decision. The balance is shown beside it so an amount
+  // that overshoots is visible on the card rather than only in the result afterwards.
+  b.field('Amount received', amount === null ? null : money(amount))
+    .field('How', firstStr(p, ['method']))
+    .field('Against invoice', firstStr(p, ['label']) ?? firstStr(p, ['invoice_id']))
+    .field('Outstanding now', before === null ? null : money(before))
+    .field('Dated', firstStr(p, ['paid_date']) ?? 'today')
+    .field('Note', firstStr(p, ['note']));
+  const over = amount !== null && before !== null && amount - before > 0.005
+    ? `\n\nThis is MORE than the ${money(before)} outstanding. That is allowed — a rounded-up cheque, or one cheque for two jobs — but check it is not a typed extra zero.`
+    : '';
+  const body = [
+    "This writes down money you have ALREADY been paid. It does not charge the customer, it does not touch a card, and it emails nobody.",
+    '',
+    "On Confirm it goes on the invoice's payment ledger and its paid amount and status move with it, in one step, so the two cannot disagree.",
+    '',
+    "If this card is confirmed twice, or retried after a timeout, AccurateBids refuses the repeat and tells you it is already recorded — the payment cannot be counted twice.",
+  ].join('\n') + over;
+  return b.build(
+    'quote',
+    'Record a payment already received against an AccurateBids invoice (charges nobody; emails nothing)',
+    cap(scrub(body, b.acc), MAX_BODY_CHARS, b.acc),
+  );
+}
+
 function renderHttp(p: Record<string, unknown>): ApprovalContentView {
   const b = new Builder();
   b.field('Method', (firstStr(p, ['method']) ?? 'unspecified').toUpperCase()).field(
@@ -381,6 +411,7 @@ export function renderApprovalContent(actionType: string, payload: unknown): App
     if (p.kind === 'accuratebids_send') return withPre(renderSend(p));
     if (p.kind === 'accuratebids_contact_patch') return withPre(renderContactPatch(p));
     if (p.kind === 'accuratebids_receipt_assign') return withPre(renderReceiptAssign(p));
+    if (p.kind === 'accuratebids_payment') return withPre(renderPayment(p));
     return withPre(renderHttp(p));
   }
   return withPre(renderJson(p, actionType));

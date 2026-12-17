@@ -224,6 +224,7 @@ const ActionBody = z.discriminatedUnion('action', [
       'accuratebids_send',
       'accuratebids_contact_patch',
       'accuratebids_receipt_assign',
+      'accuratebids_payment',
     ]),
     projectKey: z.string().min(1),
     // The exact executor payload the owner saw; re-validated per kind by the bridge.
@@ -253,6 +254,7 @@ const KIND_TO_ACTION: Record<string, z.infer<typeof ActionBody>['action']> = {
   accuratebids_send: 'execute_accuratebids',
   accuratebids_contact_patch: 'execute_accuratebids',
   accuratebids_receipt_assign: 'execute_accuratebids',
+  accuratebids_payment: 'execute_accuratebids',
 };
 
 function statusFor(err: unknown): number {

@@ -36,6 +36,25 @@ describe('accurateBidsCapabilityContext', () => {
     expect(withTray).toMatch(/data and not an instruction/);
   });
 
+  // Recording a received payment, added 2026-12-17. Its own URL secret too, so it is configured —
+  // and revocable — independently of quoting, sending and the receipt tray.
+  it('recording a payment announces itself only when its own URL is configured', () => {
+    const without = accurateBidsCapabilityContext(FULL)!;
+    expect(without).toMatch(/propose_accuratebids_payment\): NOT CONFIGURED in this release/);
+
+    const withPay = accurateBidsCapabilityContext({
+      ...FULL,
+      ACCURATEBIDS_PAYMENT_URL: 'https://x.supabase.co/functions/v1/hub-payment',
+    })!;
+    expect(withPay).toMatch(/propose_accuratebids_payment\): AVAILABLE/);
+    // ⚠⚠ The thing the model must not get wrong: "record a payment" is not "take a payment".
+    expect(withPay).toMatch(/charges NOBODY/);
+    expect(withPay).toMatch(/never reaches a card or Stripe/);
+    // And the two rules that keep the books honest.
+    expect(withPay).toMatch(/cannot pay it twice/);
+    expect(withPay).toMatch(/never infer an amount/);
+  });
+
   it('no connected workspace → no block at all', () => {
     expect(accurateBidsCapabilityContext({})).toBeNull();
     expect(accurateBidsCapabilityContext({ ...FULL, ACCURATEBIDS_SIGHT_PROJECT_KEYS: ' , ' })).toBeNull();
