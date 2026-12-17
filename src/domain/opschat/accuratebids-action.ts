@@ -450,6 +450,80 @@ export async function fetchAccurateBidsContact(
   };
 }
 
+export interface AccurateBidsRecordDetailLine {
+  readonly group: string;
+  readonly label: string | null;
+  readonly note: string | null;
+  readonly qty: number | null;
+  readonly unit_price: number | null;
+  readonly unit_cost: number | null;
+  readonly extended: number | null;
+  readonly extended_basis: 'stated' | 'price' | 'cost' | 'unknown';
+}
+
+export interface AccurateBidsRecordDetail {
+  readonly record: 'quote' | 'invoice';
+  readonly id: string;
+  readonly number: string | null;
+  readonly job_name: string | null;
+  readonly customer_name: string | null;
+  readonly status: string | null;
+  readonly has_email: boolean;
+  readonly dated: string | null;
+  readonly last_changed: string | null;
+  readonly money: Record<string, unknown>;
+  readonly totals: Record<string, unknown>;
+  readonly lines: ReadonlyArray<AccurateBidsRecordDetailLine>;
+}
+
+/**
+ * ONE record, broken into the lines it is made of.
+ *
+ * ⚠ Why this exists, from a real transcript: asked why a quote had gone from $39,600 to $45,800,
+ * Ops Chat had to answer "my tools only return quote-level data ... I cannot see what line was
+ * added" and send the owner to open the quote by hand. The answer was one line in the record all
+ * along — a $6,200 bathroom rough-in. A total cannot explain itself.
+ *
+ * ⚠⚠ READ extended_basis BEFORE QUOTING ANY NUMBER OUT OF lines. AccurateBids keeps cost rows and
+ * priced rows in the SAME record, and most imported records put the PRICE CHARGED into a cost
+ * field. totals.priced_total is what the customer is being charged; totals.cost_basis_total is
+ * not, and summing every line mixes the two. When totals.priced_reconciles is true the priced
+ * lines add up to the stored total, which is what lets you name the lines a total is built from;
+ * when it is false, say the lines do not account for the total rather than implying a discrepancy.
+ *
+ * Returns no address or phone — has_email only, exactly like search. For contact details the owner
+ * explicitly asked for, use fetchAccurateBidsContact.
+ */
+export async function fetchAccurateBidsRecordDetail(
+  projectKey: string | undefined,
+  args: { quoteId?: string; invoiceId?: string },
+  deps: AccurateBidsLookupDeps = lookupDepsFromEnv(projectKey),
+): Promise<AccurateBidsRecordDetail | { error: string } | null> {
+  const body = await postLookup(deps, {
+    action: 'detail',
+    ...(args.quoteId ? { quote_id: args.quoteId } : {}),
+    ...(args.invoiceId ? { invoice_id: args.invoiceId } : {}),
+  });
+  if (!body) return null;
+  if (typeof body.error === 'string') return { error: body.error };
+  const d = (body.detail ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null);
+  return {
+    record: d.record === 'invoice' ? 'invoice' : 'quote',
+    id: String(d.id ?? ''),
+    number: str(d.number),
+    job_name: str(d.job_name),
+    customer_name: str(d.customer_name),
+    status: str(d.status),
+    has_email: d.has_email === true,
+    dated: str(d.dated),
+    last_changed: str(d.last_changed),
+    money: (d.money ?? {}) as Record<string, unknown>,
+    totals: (d.totals ?? {}) as Record<string, unknown>,
+    lines: Array.isArray(d.lines) ? (d.lines as AccurateBidsRecordDetailLine[]) : [],
+  };
+}
+
 // ── The Unassigned Receipts tray ──────────────────────────────────────────────────────────────
 
 export interface AccurateBidsReceipt {
