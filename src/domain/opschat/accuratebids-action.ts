@@ -15,6 +15,7 @@ import {
   accurateBidsInvoicePayloadSchema,
   accurateBidsQuotePayloadSchema,
   accurateBidsReceiptAssignPayloadSchema,
+  accurateBidsPaymentPayloadSchema,
   accurateBidsSendPayloadSchema,
 } from '@/domain/execution/accuratebids-quote-executor';
 import { sightDepsFromEnv, sightEnabledKeys, type AccurateBidsSightDeps } from '@/domain/integrations/accuratebids-sight';
@@ -43,7 +44,8 @@ export type AccurateBidsOpsChatPayload =
   | z.infer<typeof accurateBidsInvoicePayloadSchema>
   | z.infer<typeof accurateBidsSendPayloadSchema>
   | z.infer<typeof accurateBidsContactPatchPayloadSchema>
-  | z.infer<typeof accurateBidsReceiptAssignPayloadSchema>;
+  | z.infer<typeof accurateBidsReceiptAssignPayloadSchema>
+  | z.infer<typeof accurateBidsPaymentPayloadSchema>;
 
 /** Parse a stored/proposed payload into exactly one of the executable AccurateBids kinds. */
 export function parseAccurateBidsOpsChatPayload(input: unknown): AccurateBidsOpsChatPayload {
@@ -59,8 +61,10 @@ export function parseAccurateBidsOpsChatPayload(input: unknown): AccurateBidsOps
             ? accurateBidsContactPatchPayloadSchema
             : kind === 'accuratebids_receipt_assign'
               ? accurateBidsReceiptAssignPayloadSchema
-              : null;
-  if (!schema) throw new AppError('validation', 'Not an AccurateBids quote, invoice, send, contact correction, or receipt assignment.');
+              : kind === 'accuratebids_payment'
+                ? accurateBidsPaymentPayloadSchema
+                : null;
+  if (!schema) throw new AppError('validation', 'Not an AccurateBids quote, invoice, send, contact correction, receipt assignment, or payment.');
   const r = schema.safeParse(input);
   if (!r.success) {
     throw new AppError('validation', `Invalid AccurateBids ${String(kind).replace('accuratebids_', '')}: ${r.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`);
@@ -100,6 +104,13 @@ export function summarizeAccurateBidsPayload(p: AccurateBidsOpsChatPayload): str
       p.customer_phone ? `phone to ${p.customer_phone}` : null,
     ].filter((x): x is string => x !== null);
     return `Set the customer's ${parts.join(' and ')} on draft quote ${p.label ?? p.quote_id}, replacing whatever is on file (nothing is emailed to the customer).`;
+  }
+  if (p.kind === 'accuratebids_payment') {
+    // Names the amount, the method and the invoice: the owner is confirming both that this much
+    // money came in AND that it belongs to this invoice. Says plainly that it takes no money,
+    // because "record a payment" is easy to read as "charge the customer".
+    const when = p.paid_date ? ` dated ${p.paid_date}` : '';
+    return `Record ${money(p.amount)} already received by ${p.method.toLowerCase()}${when} against invoice ${p.label ?? p.invoice_id} in AccurateBids (nothing is charged to the customer and nothing is emailed).`;
   }
   if (p.kind === 'accuratebids_receipt_assign') {
     // The amount is the point: the owner is agreeing that this much material cost lands on that

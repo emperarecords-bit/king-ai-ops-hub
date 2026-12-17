@@ -17,7 +17,8 @@ type AbProposal = Extract<
       | 'accuratebids_invoice'
       | 'accuratebids_send'
       | 'accuratebids_contact_patch'
-      | 'accuratebids_receipt_assign';
+      | 'accuratebids_receipt_assign'
+      | 'accuratebids_payment';
   }
 >;
 
@@ -435,5 +436,109 @@ describe('AccurateBids receipt tray tools', () => {
   it('refuses a workspace that is not connected to AccurateBids', async () => {
     const { out } = await run('list_accuratebids_receipts', { project: 'StressProbe' });
     expect(out.error).toMatch(/not connected to AccurateBids/i);
+  });
+});
+
+describe('propose_accuratebids_payment — recording money already received', () => {
+  it('is registered with the other AccurateBids tools', () => {
+    const ts = createOpsChatToolset(AUTH);
+    expect(ts.tools.map((t) => t.name)).toContain('propose_accuratebids_payment');
+  });
+
+  it('prepares a card naming the invoice and what is still outstanding — and records NOTHING', async () => {
+    const { out, proposals } = await run('propose_accuratebids_payment', {
+      project: 'Empera A/C', invoice_id: INV, amount: 300, method: 'check', paid_date: '2026-12-04', note: 'deposit, cheque #1041',
+    });
+    expect(out.prepared).toBe(true);
+    expect(out.note).toMatch(/NOTHING has happened yet/);
+    expect(proposals).toHaveLength(1);
+    const p = proposals[0]! as AbProposal;
+    expect(p.kind).toBe('accuratebids_payment');
+    expect(p.payload).toEqual({
+      kind: 'accuratebids_payment', invoice_id: INV, amount: 300, method: 'Check', paid_date: '2026-12-04',
+      note: 'deposit, cheque #1041',
+      // Both display-only, and both taken from AccurateBids rather than the model: the balance is
+      // what makes an overpayment visible on the card.
+      balance_before: 1200, label: 'INV-123456 (Pat)',
+    });
+    expect(p.summary).toMatch(/already received by check/);
+    expect(p.summary).toMatch(/nothing is charged to the customer/);
+    expect(h.executeAccurateBidsFromOpsChat).not.toHaveBeenCalled();
+  });
+
+  it('canonicalises the method rather than refusing a casing difference', async () => {
+    const { proposals } = await run('propose_accuratebids_payment', { project: 'empera', invoice_id: INV, amount: 50, method: 'ZELLE' });
+    expect(((proposals[0]! as AbProposal).payload as Record<string, unknown>).method).toBe('Zelle');
+  });
+
+  it('refuses a method outside the eight AccurateBids offers', async () => {
+    const { out, proposals } = await run('propose_accuratebids_payment', { project: 'empera', invoice_id: INV, amount: 50, method: 'Crypto' });
+    expect(out.error).toMatch(/method must be one of/);
+    expect(proposals).toHaveLength(0);
+  });
+
+  it('⚠ refuses to prepare a payment with no real amount instead of guessing one', async () => {
+    // The commonest shape of this mistake is the owner saying "he paid the deposit" with no figure.
+    for (const amount of [0, -100, undefined, 'three thousand']) {
+      const { out, proposals } = await run('propose_accuratebids_payment', { project: 'empera', invoice_id: INV, amount, method: 'Cash' });
+      expect(out.error).toMatch(/positive amount/);
+      expect(proposals).toHaveLength(0);
+    }
+  });
+
+  it('rounds the amount to cents', async () => {
+    const { proposals } = await run('propose_accuratebids_payment', { project: 'empera', invoice_id: INV, amount: 33.335, method: 'Cash' });
+    expect(((proposals[0]! as AbProposal).payload as Record<string, unknown>).amount).toBe(33.34);
+  });
+
+  it('⚠⚠ refuses a VOID invoice before the card, and says where the money belongs', async () => {
+    // AccurateBids would refuse it anyway, but the owner should not be asked to confirm a payment
+    // that cannot land — and a void invoice is a cancelled one, so the money belongs elsewhere.
+    const VOIDED = '1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d';
+    h.fetchAccurateBidsRecords.mockResolvedValueOnce({
+      quotes: [],
+      invoices: [{ id: VOIDED, invoice_number: 'INV-999999', customer_name: 'Pat', status: 'void', amount: 800, balance_due: 800, has_email: true }],
+      openBalance: 0,
+    });
+    const { out, proposals } = await run('propose_accuratebids_payment', { project: 'empera', invoice_id: VOIDED, amount: 800, method: 'Cash' });
+    expect(out.error).toMatch(/void/);
+    expect(out.error).toMatch(/replaced it/);
+    expect(proposals).toHaveLength(0);
+  });
+
+  it('⚠ refuses an already-settled invoice rather than adding money on an assumption', async () => {
+    const { out, proposals } = await run('propose_accuratebids_payment', { project: 'empera', invoice_id: INV_PAID, amount: 500, method: 'Cash' });
+    expect(out.error).toMatch(/already settled in full/);
+    expect(proposals).toHaveLength(0);
+  });
+
+  it('an invoice outside the newest records is left to AccurateBids, not called missing', async () => {
+    // The snapshot holds only the newest of each, so absence is usually just age. Preparing the
+    // card without a label is right; the endpoint is the authority on whether it exists.
+    const OLD = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e';
+    const { out, proposals } = await run('propose_accuratebids_payment', { project: 'empera', invoice_id: OLD, amount: 100, method: 'Cash' });
+    expect(out.prepared).toBe(true);
+    const payload = (proposals[0]! as AbProposal).payload as Record<string, unknown>;
+    expect(payload.label).toBeUndefined();
+    expect(payload.balance_before).toBeUndefined();
+  });
+
+  it('a member of the workspace may not prepare one', async () => {
+    const { out, proposals } = await run('propose_accuratebids_payment', { project: 'member-ws', invoice_id: INV, amount: 100, method: 'Cash' });
+    expect(out.error).toMatch(/must be an admin/i);
+    expect(proposals).toHaveLength(0);
+  });
+
+  it('refuses a workspace that is not connected to AccurateBids', async () => {
+    const { out } = await run('propose_accuratebids_payment', { project: 'StressProbe', invoice_id: INV, amount: 100, method: 'Cash' });
+    expect(out.error).toMatch(/not connected to AccurateBids/i);
+  });
+
+  it('asked twice for the same payment in one turn, the owner sees ONE card', async () => {
+    const ts = createOpsChatToolset(AUTH);
+    const args = { name: 'propose_accuratebids_payment', input: { project: 'empera', invoice_id: INV, amount: 300, method: 'Cash' } };
+    await ts.runTool(args);
+    await ts.runTool(args);
+    expect(ts.getProposals()).toHaveLength(1);
   });
 });
