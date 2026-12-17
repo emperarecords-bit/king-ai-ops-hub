@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   fetchAccurateBidsRecords: vi.fn(),
   searchAccurateBidsRecords: vi.fn(),
   fetchAccurateBidsContact: vi.fn(),
+  fetchAccurateBidsRecordDetail: vi.fn(),
   executeAccurateBidsFromOpsChat: vi.fn(),
 }));
 
@@ -32,6 +33,7 @@ vi.mock('@/domain/opschat/accuratebids-action', async (orig) => ({
   fetchAccurateBidsRecords: h.fetchAccurateBidsRecords,
   searchAccurateBidsRecords: h.searchAccurateBidsRecords,
   fetchAccurateBidsContact: h.fetchAccurateBidsContact,
+  fetchAccurateBidsRecordDetail: h.fetchAccurateBidsRecordDetail,
   executeAccurateBidsFromOpsChat: h.executeAccurateBidsFromOpsChat,
 }));
 
@@ -277,5 +279,112 @@ describe('item #4 — the newest-25 window states what it does and does not prov
     expect(note).toMatch(/^INCOMPLETE/);
     expect(note).toMatch(/all 5 quotes/);
     expect(note).toMatch(/25 of 90 invoices \(65 not shown\)/);
+  });
+});
+
+// ── the record detail read ─────────────────────────────────────────────────────
+
+/**
+ * Added 2026-12-17, from a transcript where the owner asked why a quote had gone up by $6,200 and
+ * Ops Chat answered that its tools "only return quote-level data" and sent him to open the quote by
+ * hand. The answer was one line in the record.
+ *
+ * What is worth testing is not that a fetch happens. It is that the detail read did not quietly
+ * become a second route to a customer address, that it is NOT admin-gated like the contact read
+ * (it carries no contact details, so that bar would be theatre), and that the reply warns about the
+ * two things a model would otherwise get wrong: summing cost rows into revenue, and treating a
+ * timestamp as an edit history.
+ */
+describe('get_accuratebids_record_detail', () => {
+  const DETAIL = {
+    record: 'quote' as const,
+    id: QUOTE,
+    number: 'Q-1449',
+    job_name: '14 Falcon Court',
+    customer_name: 'True North Construction',
+    status: 'draft',
+    has_email: true,
+    dated: '2026-08-01',
+    last_changed: '2026-12-15T12:01:58.873546+00:00',
+    money: { grand_total: 45800, deposit_pct: 33, deposit_paid: false },
+    totals: { grand_total: 45800, priced_total: 45800, cost_basis_total: 39600, lines_count: 25, priced_reconciles: true },
+    lines: [
+      { group: 'products', label: 'Garage conversion', note: null, qty: 1, unit_price: 39600, unit_cost: null, extended: 39600, extended_basis: 'price' as const },
+      { group: 'products', label: 'Upstairs bathroom rough-in', note: 'tub install, shower and shower body', qty: 1, unit_price: 6200, unit_cost: null, extended: 6200, extended_basis: 'price' as const },
+      { group: 'materials', label: 'Indoor head, Zone 1', note: null, qty: 1, unit_price: null, unit_cost: 2600, extended: 2600, extended_basis: 'cost' as const },
+    ],
+  };
+
+  it('is registered, and its description names the two traps', () => {
+    const t = OPS_CHAT_TOOLS.find((x) => x.name === 'get_accuratebids_record_detail');
+    expect(t).toBeTruthy();
+    // Cost rows and priced rows live in the same record: a model that sums every line reports a
+    // cost breakdown as revenue.
+    expect(t!.description).toMatch(/extended_basis/);
+    expect(t!.description).toMatch(/priced_total/);
+    // And AccurateBids holds no quote edit history, so the timestamp must not be dressed up as one.
+    expect(t!.description).toMatch(/never.{0,40}WHAT changed|WHAT changed/i);
+  });
+
+  it('passes exactly one id through', async () => {
+    h.fetchAccurateBidsRecordDetail.mockResolvedValue(DETAIL);
+    await run('get_accuratebids_record_detail', { project: 'empera', quote_id: QUOTE });
+    expect(h.fetchAccurateBidsRecordDetail).toHaveBeenCalledWith('empera', { quoteId: QUOTE });
+  });
+
+  it('refuses both ids and refuses neither, without calling AccurateBids', async () => {
+    const both = await run('get_accuratebids_record_detail', { project: 'empera', quote_id: QUOTE, invoice_id: 'i1' });
+    const none = await run('get_accuratebids_record_detail', { project: 'empera' });
+    expect(both.error).toMatch(/exactly one/i);
+    expect(none.error).toMatch(/exactly one/i);
+    expect(h.fetchAccurateBidsRecordDetail).not.toHaveBeenCalled();
+  });
+
+  it('returns NO address, even though the record has one', async () => {
+    h.fetchAccurateBidsRecordDetail.mockResolvedValue(DETAIL);
+    const out = await run('get_accuratebids_record_detail', { project: 'empera', quote_id: QUOTE });
+    const json = JSON.stringify(out);
+    expect(json).not.toMatch(/@/);
+    expect(json).toContain('has_email');
+  });
+
+  it('is NOT admin-gated: a member may read it, unlike the contact read', async () => {
+    // It carries no contact details, so an admin bar here would be theatre. The exposure is a
+    // search's, one record at a time.
+    h.fetchAccurateBidsRecordDetail.mockResolvedValue(DETAIL);
+    const out = await run('get_accuratebids_record_detail', { project: 'member-ws', quote_id: QUOTE });
+    expect(out.error).toBeUndefined();
+    expect(out.number).toBe('Q-1449');
+  });
+
+  it('hands the lines and both totals back intact', async () => {
+    h.fetchAccurateBidsRecordDetail.mockResolvedValue(DETAIL);
+    const out = await run('get_accuratebids_record_detail', { project: 'empera', quote_id: QUOTE });
+    expect((out.totals as Record<string, unknown>).priced_total).toBe(45800);
+    expect((out.totals as Record<string, unknown>).cost_basis_total).toBe(39600);
+    expect((out.lines as unknown[]).length).toBe(3);
+    // The $6,200 line the Hub could not see before.
+    const rough = (out.lines as Array<Record<string, unknown>>).find((l) => l.extended === 6200);
+    expect(rough).toBeTruthy();
+    expect(rough!.note).toMatch(/shower body/);
+  });
+
+  it('warns about the cost/price mix and about the missing edit history', async () => {
+    h.fetchAccurateBidsRecordDetail.mockResolvedValue(DETAIL);
+    const out = await run('get_accuratebids_record_detail', { project: 'empera', quote_id: QUOTE });
+    expect(out.note).toMatch(/extended_basis/);
+    expect(out.note).toMatch(/no edit history/i);
+  });
+
+  it("surfaces the endpoint's own refusal rather than 'unavailable'", async () => {
+    h.fetchAccurateBidsRecordDetail.mockResolvedValue({ error: 'quote not found' });
+    const out = await run('get_accuratebids_record_detail', { project: 'empera', quote_id: QUOTE });
+    expect(out.error).toMatch(/quote not found/);
+  });
+
+  it('says unreachable when the endpoint is not configured, not "no such record"', async () => {
+    h.fetchAccurateBidsRecordDetail.mockResolvedValue(null);
+    const out = await run('get_accuratebids_record_detail', { project: 'empera', quote_id: QUOTE });
+    expect(out.error).toMatch(/not configured|unreachable/i);
   });
 });
