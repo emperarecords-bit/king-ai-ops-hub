@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type TenantContext } from '@/types/domain';
-import { AppError, ConflictError, ValidationError } from '@/lib/errors';
+import { AppError, ConflictError, ForbiddenError, ValidationError } from '@/lib/errors';
 import { log } from '@/lib/log';
 import { getDb, type DbTx } from '@/db/client';
 import { withTenant } from '@/db/tenant';
@@ -17,7 +17,7 @@ import {
 } from '@/db/schema';
 import { writeAudit } from '@/domain/audit/audit';
 import { type AuthenticatedUser } from '@/domain/auth/guard';
-import { findMemberships } from '@/db/system';
+import { findAdministeredOrgs, type AdministeredOrg } from '@/db/system';
 import { DEFAULT_STAFF } from './default-staff';
 
 /**
@@ -51,9 +51,54 @@ export const STANDARD_DEPARTMENTS = [
 export const createWorkspaceSchema = z.object({
   name: z.string().trim().min(2, 'Workspace name is required (2+ characters)').max(80),
   description: z.string().trim().max(500).default(''),
+  // Which organization the workspace belongs to. Optional because the common
+  // case is a user who administers exactly one (or none yet); required in
+  // practice the moment they administer more than one — see resolveWorkspaceOrg.
+  orgId: z.string().uuid('Choose a valid organization').optional(),
 });
 
 export type CreateWorkspaceInput = z.input<typeof createWorkspaceSchema>;
+
+/**
+ * Which organization does a new workspace belong to? Pure, so the decision that
+ * used to be wrong is testable without a database.
+ *
+ * `null` means "this user administers no organization yet" — the caller creates
+ * one for them, as before.
+ *
+ * It THROWS rather than guessing when the answer is genuinely ambiguous. The old
+ * code took the first owner/admin row off an UNORDERED membership read, so an
+ * owner of two organizations got whichever row Postgres happened to return. An
+ * ORDER BY alone would not have fixed that: on the live Hub the oldest
+ * membership is a near-empty organization, so "oldest wins" would have put every
+ * new workspace in the wrong one, consistently instead of randomly. The caller
+ * has to say which, and `/projects/new` now asks.
+ */
+export function resolveWorkspaceOrg(
+  eligible: readonly AdministeredOrg[],
+  requestedOrgId?: string,
+): AdministeredOrg | null {
+  if (requestedOrgId) {
+    const chosen = eligible.find((o) => o.orgId === requestedOrgId);
+    if (!chosen) {
+      // One answer for both "no such organization" and "not yours", so a caller
+      // can never probe for another tenant's org id.
+      throw new ForbiddenError(
+        `org ${requestedOrgId} is not one this user owns or administers`,
+      );
+    }
+    return chosen;
+  }
+  if (eligible.length === 0) return null;
+  if (eligible.length === 1) return eligible[0]!;
+  // ValidationError's public message is the generic "Invalid input.", which would
+  // tell the owner nothing actionable — so this one carries its own.
+  throw new AppError(
+    'validation',
+    `You own or administer ${eligible.length} organizations — choose which one this workspace belongs to.`,
+    `ambiguous org for workspace creation: ${eligible.map((o) => o.orgId).join(', ')}`,
+  );
+}
 
 function slugify(name: string): string {
   const base = name
@@ -72,14 +117,14 @@ export async function createWorkspace(
   if (!parsed.success) {
     throw new ValidationError(parsed.error.issues.map((i) => i.message));
   }
-  const { name, description } = parsed.data;
+  const { name, description, orgId: requestedOrgId } = parsed.data;
   const db = getDb();
 
-  // Resolve the org: first owner/admin membership wins; a brand-new user gets
-  // an org of their own, created in the same transaction as the project.
-  const existing = (await findMemberships(user.id)).find(
-    (m) => m.orgRole === 'owner' || m.orgRole === 'admin',
-  );
+  // Resolve the org before opening the transaction. A brand-new user still gets
+  // an org of their own, created in the same transaction as the project; a user
+  // who administers several must have named one. No implicit pick — see
+  // resolveWorkspaceOrg.
+  const existing = resolveWorkspaceOrg(await findAdministeredOrgs(user.id), requestedOrgId);
 
   // ---- Phase 1: org-level rows ---------------------------------------------
   const phase1 = await db.transaction(async (tx) => {

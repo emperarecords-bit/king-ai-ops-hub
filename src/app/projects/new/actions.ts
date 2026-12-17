@@ -17,9 +17,14 @@ export async function submitWorkspace(
   let projectKey: string;
   try {
     const user = await requireUser();
+    // The org picker only renders when the user administers more than one, so an
+    // absent/blank value is the ordinary single-org (or brand-new-user) case and
+    // is left for createWorkspace to resolve. It is never defaulted here.
+    const chosenOrgId = String(formData.get('orgId') ?? '').trim();
     const result = await createWorkspace(user, {
       name: String(formData.get('name') ?? ''),
       description: String(formData.get('description') ?? ''),
+      ...(chosenOrgId ? { orgId: chosenOrgId } : {}),
     });
     projectKey = result.projectKey;
   } catch (err) {

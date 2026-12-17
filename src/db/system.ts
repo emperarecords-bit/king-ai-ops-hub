@@ -1,9 +1,9 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { type OrgRole, type ProjectRole } from '@/types/domain';
 import { log } from '@/lib/log';
 import { getDb } from './client';
 import { withUser } from './tenant';
-import { memberships, profiles, projectMembers, projects } from './schema';
+import { memberships, organizations, profiles, projectMembers, projects } from './schema';
 
 /**
  * The narrow set of reads that must happen BEFORE a TenantContext exists —
@@ -55,7 +55,47 @@ export async function findMemberships(userId: string): Promise<MembershipRecord[
     tx
       .select({ orgId: memberships.orgId, orgRole: memberships.role })
       .from(memberships)
-      .where(eq(memberships.userId, userId)),
+      .where(eq(memberships.userId, userId))
+      // Deterministic order, ALWAYS. Without an ORDER BY Postgres returns rows in
+      // whatever order the plan produces, so any caller that takes the first row
+      // gets an arbitrary org — and silently a different one as the plan changes.
+      // createdAt first (oldest membership), orgId as a total tiebreak so two rows
+      // written in the same transaction still order stably.
+      .orderBy(asc(memberships.createdAt), asc(memberships.orgId)),
+  );
+}
+
+export interface AdministeredOrg {
+  orgId: string;
+  name: string;
+  orgRole: OrgRole;
+}
+
+/**
+ * The organizations the user may create a workspace in — owner or admin only,
+ * carrying the display name so the caller can OFFER A CHOICE rather than guess.
+ *
+ * Added deliberately to this pre-tenant file (see the header): `/projects/new`
+ * has to list these before any workspace, and therefore any TenantContext,
+ * exists. It is the same `user_id` filter as every other read here, joined to
+ * `organizations`, which per-user RLS (`organizations_member`) already limits to
+ * orgs the caller belongs to. Nothing but id, name and the caller's own role is
+ * exposed.
+ */
+export async function findAdministeredOrgs(userId: string): Promise<AdministeredOrg[]> {
+  return withUser({ userId }, (tx) =>
+    tx
+      .select({
+        orgId: memberships.orgId,
+        name: organizations.name,
+        orgRole: memberships.role,
+      })
+      .from(memberships)
+      .innerJoin(organizations, eq(memberships.orgId, organizations.id))
+      .where(and(eq(memberships.userId, userId), inArray(memberships.role, ['owner', 'admin'])))
+      // Name order for a picker; orgId as the total tiebreak so duplicate names
+      // (which are allowed) still come back in a stable sequence.
+      .orderBy(asc(organizations.name), asc(memberships.orgId)),
   );
 }
 
